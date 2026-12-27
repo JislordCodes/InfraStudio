@@ -108,6 +108,10 @@ export async function runClarify(payload: any): Promise<ClarifyResult> {
   if (!brief) return failOpen("", answers, round);
 
   const finalize = skip || round >= MAX_CLARIFY_ROUNDS;
+  // The defaults the user was shown. On skip (or the last round) they are binding.
+  const shownDefaults = finalize
+    ? questionsAsked.filter((q) => q?.default).map((q) => `- ${q.question} ${q.default}`).join("\n")
+    : "";
   const user = [
     `MODE: ${finalize ? "finalize" : "ask"}`,
     `ROUND: ${round} of ${MAX_CLARIFY_ROUNDS}`,
@@ -116,6 +120,7 @@ export async function runClarify(payload: any): Promise<ClarifyResult> {
     questionsAsked.length ? `QUESTIONS ALREADY ASKED:\n${questionsAsked.map((q, i) => `${i + 1}. ${q?.question}`).join("\n")}` : "",
     answers ? `USER ANSWERS (free text, may answer some or all of the questions):\n${answers}` : "",
     skip ? "The user chose to SKIP the remaining questions: apply sensible defaults." : "",
+    shownDefaults ? `DEFAULTS SHOWN TO THE USER (use each one exactly, unless the user's answers say otherwise; repeat them in assumptions):\n${shownDefaults}` : "",
   ].filter(Boolean).join("\n\n");
 
   try {
@@ -127,7 +132,8 @@ Do NOT use any tools and do NOT create or edit any files - answer directly with 
 ---
 ${user}`, 90000);
     const data = cleanJsonResponse(raw);
-    const refined = typeof data?.refined_brief === "string" && data.refined_brief.trim() ? data.refined_brief.trim() : composeBrief(brief, answers);
+    let refined = typeof data?.refined_brief === "string" && data.refined_brief.trim() ? data.refined_brief.trim() : composeBrief(brief, answers);
+    if (shownDefaults) refined += `\n\nBinding defaults (the user's own answers take priority):\n${shownDefaults}`;
     const questions = finalize ? [] : cleanQuestions(data?.questions);
     const needs = !finalize && data?.needs_clarification === true && questions.length > 0;
     return {
@@ -140,6 +146,6 @@ ${user}`, 90000);
     };
   } catch (e: any) {
     console.warn(`[clarify] failing open (build proceeds without questions): ${e?.message || e}`);
-    return failOpen(brief, answers, round);
+    return failOpen(brief, [answers, shownDefaults].filter(Boolean).join("\n"), round);
   }
 }

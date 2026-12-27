@@ -290,6 +290,18 @@ HEARTBEAT_PID=$!
 setsid nohup env HOME=$AGY_HOME agy --model ${AGY_MODEL} --effort ${AGY_EFFORT} -p "$BRIEF" --dangerously-skip-permissions ${addDirFlag} --output-format json --print-timeout 30m > /root/agy_jobs/${safeId}.log 2>&1 < /dev/null &
 AGY_PID=$!
 wait $AGY_PID
+
+# agy sometimes ends its turn after writing its plan, with nothing built. It still reports
+# SUCCESS, so resume that same conversation once before calling the build empty.
+ELEMS=$(curl -s -m 20 -X POST "http://127.0.0.1:$SLOT_PORT/mcp" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d "$COUNT_REQ" 2>/dev/null | grep -o 'ELEMS=[0-9]*' | grep -o '[0-9]*$' | head -1)
+if [ "$ELEMS" = "0" ]; then
+  CONV=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("" if str(d.get("status","")).upper()=="ERROR" else d.get("conversation_id",""))' /root/agy_jobs/${safeId}.log 2>/dev/null)
+  if [ -n "$CONV" ]; then
+    echo "RESUMING_EMPTY_BUILD:$CONV"
+    env HOME=$AGY_HOME agy --conversation "$CONV" --model ${AGY_MODEL} --effort ${AGY_EFFORT} -p "You stopped before creating any geometry: the model is still empty. Continue now. Build everything in your checklist with the tools, then verify and export as instructed. Do not end your turn after only describing what you will do." --dangerously-skip-permissions ${addDirFlag} --output-format json --print-timeout 30m > /root/agy_jobs/${safeId}.resume.log 2>&1 < /dev/null
+    if [ -s /root/agy_jobs/${safeId}.resume.log ]; then cp /root/agy_jobs/${safeId}.resume.log /root/agy_jobs/${safeId}.log; fi
+  fi
+fi
 kill $HEARTBEAT_PID 2>/dev/null
 
 cat > /root/agy_jobs/parse_${safeId}.py <<'PYEOF'
@@ -477,7 +489,7 @@ if url_match:
     gutted = (final_count is not None and final_count == 0) or (
         base_products is not None and base_products >= 50 and (final_count is None or final_count < base_products * 0.2))
     if gutted:
-        err = "The edit did not work: the model came back empty or mostly missing, so your existing model was left exactly as it was. Please send the request again."
+        err = "${baseIfcUrl ? "The edit did not work: the model came back empty or mostly missing, so your existing model was left exactly as it was. Please send the request again." : "The build did not finish: the model came back empty, so nothing was saved. Please send the request again."}"
         print(f'BUILD_ERROR:{err}')
         push_status({"status": "error", "error": err})
     elif m and not copy_ok:
