@@ -1,3 +1,4 @@
+import { BACKEND_OFFLINE } from '../lib/backend';
 import React, { useState, useRef, useEffect } from 'react';
 import { Send, Bot, ChevronDown, PanelLeftOpen, PanelLeftClose, Plus, MessageSquare, Loader2, Trash2, X, Download, Paperclip, Image as ImageIcon, History } from 'lucide-react';
 import { runAntigravityBuild, clarifyBrief, askQuestion, type ActiveBuildState, type ClarifyQuestion } from '../hooks/useMultiAgentLoop';
@@ -484,6 +485,13 @@ export const AIChat: React.FC<AIChatProps> = ({ onLoadIfcUrl, onActiveIfcUrlChan
     setCurrentSteps(['🚀 Initializing session...']);
 
     let sid = activeSessionId;
+
+    if (BACKEND_OFFLINE) {
+      setMessages(prev => [...prev, userMsg, { role: 'assistant', content: 'InfraStudio is offline right now, so nothing can be built or answered.' }]);
+      setCurrentSteps([]);
+      setIsLoading(false);
+      return;
+    }
 
     try {
       let uploadedImages: { url: string; caption?: string }[] = [];

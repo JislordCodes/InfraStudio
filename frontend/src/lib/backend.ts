@@ -1,14 +1,17 @@
 /**
- * Address of the InfraStudio backend API (runs on the build box behind HTTPS).
+ * Address of the InfraStudio backend API.
  *
- * VITE_EDGE_PROXY_BASE can override it for local testing. A leftover value that still points
- * at an AWS Lambda Function URL or at the previous build box (both dead) is ignored, so a stale
- * setting in the hosting dashboard can never send the app to a backend that no longer exists.
+ * The backend was shut down on 2026-12-27 and there is no server at the moment. Set
+ * VITE_EDGE_PROXY_BASE to a new one to bring the app back. Addresses of retired servers are
+ * ignored: their IPs can be handed to other AWS customers, so the app must never call them.
  */
-const DEFAULT_BACKEND = "https://13-63-78-238.nip.io";
-const DEAD_BACKENDS = /lambda-url\.[a-z0-9-]+\.on\.aws|56-228-86-56\.nip\.io/i;
+// ".invalid" is a reserved name that can never resolve.
+const OFFLINE_BACKEND = "https://backend-offline.invalid";
+const DEAD_BACKENDS = /lambda-url\.[a-z0-9-]+\.on\.aws|56-228-86-56\.nip\.io|13[.-]63[.-]78[.-]238/i;
 
 const configured = (import.meta.env.VITE_EDGE_PROXY_BASE as string | undefined)?.trim().replace(/\/+$/, "");
 
 export const BACKEND_BASE: string =
-  configured && !DEAD_BACKENDS.test(configured) ? configured : DEFAULT_BACKEND;
+  configured && !DEAD_BACKENDS.test(configured) ? configured : OFFLINE_BACKEND;
+
+export const BACKEND_OFFLINE = BACKEND_BASE === OFFLINE_BACKEND;
