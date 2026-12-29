@@ -299,6 +299,14 @@ ${loadBaseModel}
 # get_scene_info. get_scene_info counts Blender objects, and the new-build reset
 # does not clear those, so it stayed frozen at the previous model's total.
 COUNT_REQ='{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"execute_ifc_code_tool","arguments":{"code":"print(\\"ELEMS=\\" + str(len(get_ifc_file().by_type(\\"IfcElement\\"))))"}}}'
+# Fingerprint of the scene's data, to tell whether an edit changed anything at all.
+FP_REQ='{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"execute_ifc_code_tool","arguments":{"code":"import hashlib; print(\\"FP=\\" + hashlib.sha1(get_ifc_file().to_string().split(\\"DATA;\\", 1)[-1].encode()).hexdigest())"}}}'
+scene_fingerprint() {
+  curl -s -m 60 -X POST "http://127.0.0.1:$SLOT_PORT/mcp" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d "$FP_REQ" 2>/dev/null | grep -oE 'FP=[0-9a-f]{40}' | head -1
+}
+BASE_FP=""
+${baseIfcUrl ? "BASE_FP=$(scene_fingerprint)" : ""}
+unchanged_edit() { [ -n "$BASE_FP" ] && [ "$(scene_fingerprint)" = "$BASE_FP" ]; }
 (
   while true; do
     CNT=$(curl -s -m 8 -X POST "http://127.0.0.1:$SLOT_PORT/mcp" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d "$COUNT_REQ" 2>/dev/null | grep -o 'ELEMS=[0-9]*' | grep -o '[0-9]*$' | head -1)
@@ -315,17 +323,26 @@ AGY_PID=$!
 wait $AGY_PID
 
 # agy sometimes ends its turn after writing its plan, with nothing built. It still reports
-# SUCCESS, so resume that same conversation once before calling the build empty.
+# SUCCESS, so resume that same conversation once: when a new build is still empty, or when an
+# edit has left the loaded model exactly as it was.
 ELEMS=$(curl -s -m 20 -X POST "http://127.0.0.1:$SLOT_PORT/mcp" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d "$COUNT_REQ" 2>/dev/null | grep -o 'ELEMS=[0-9]*' | grep -o '[0-9]*$' | head -1)
+RESUME_MSG=""
 if [ "$ELEMS" = "0" ]; then
+  RESUME_MSG="You stopped before creating any geometry: the model is still empty. Continue now. Build everything in your checklist with the tools, then verify and export as instructed. Do not end your turn after only describing what you will do."
+elif unchanged_edit; then
+  RESUME_MSG="You stopped before changing anything: the model is exactly as it was loaded. Continue now. Make the requested change with the tools, then verify and export as instructed. Do not end your turn after only describing what you will do."
+fi
+if [ -n "$RESUME_MSG" ]; then
   CONV=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("" if str(d.get("status","")).upper()=="ERROR" else d.get("conversation_id",""))' /root/agy_jobs/${safeId}.log 2>/dev/null)
   if [ -n "$CONV" ]; then
-    echo "RESUMING_EMPTY_BUILD:$CONV"
-    env HOME=$AGY_HOME agy --conversation "$CONV" --model ${AGY_MODEL} --effort ${AGY_EFFORT} -p "You stopped before creating any geometry: the model is still empty. Continue now. Build everything in your checklist with the tools, then verify and export as instructed. Do not end your turn after only describing what you will do." --dangerously-skip-permissions ${addDirFlag} --output-format json --print-timeout 30m > /root/agy_jobs/${safeId}.resume.log 2>&1 < /dev/null 211>&- 212>&- 213>&-
+    echo "RESUMING_UNFINISHED_BUILD:$CONV"
+    env HOME=$AGY_HOME agy --conversation "$CONV" --model ${AGY_MODEL} --effort ${AGY_EFFORT} -p "$RESUME_MSG" --dangerously-skip-permissions ${addDirFlag} --output-format json --print-timeout 30m > /root/agy_jobs/${safeId}.resume.log 2>&1 < /dev/null 211>&- 212>&- 213>&-
     if [ -s /root/agy_jobs/${safeId}.resume.log ]; then cp /root/agy_jobs/${safeId}.resume.log /root/agy_jobs/${safeId}.log; fi
   fi
 fi
 kill $HEARTBEAT_PID 2>/dev/null
+export EDIT_UNCHANGED=0
+if unchanged_edit; then EDIT_UNCHANGED=1; fi
 
 cat > /root/agy_jobs/parse_${safeId}.py <<'PYEOF'
 import json, os, re, subprocess, time
@@ -519,11 +536,16 @@ if url_match:
         pass
     gutted = (final_count is not None and final_count == 0) or (
         base_products is not None and base_products >= 50 and (final_count is None or final_count < base_products * 0.2))
-    if quota_msg and (gutted or not final_count):
+    unchanged = os.environ.get("EDIT_UNCHANGED") == "1"
+    if quota_msg and (gutted or unchanged or not final_count):
         print(f'BUILD_ERROR:{quota_msg}')
         push_status({"status": "error", "error": quota_msg})
     elif gutted:
         err = "${baseIfcUrl ? "The edit did not work: the model came back empty or mostly missing, so your existing model was left exactly as it was. Please send the request again." : "The build did not finish: the model came back empty, so nothing was saved. Please send the request again."}"
+        print(f'BUILD_ERROR:{err}')
+        push_status({"status": "error", "error": err})
+    elif unchanged:
+        err = "The edit did not change anything, so your existing model was left exactly as it was. Please send the request again."
         print(f'BUILD_ERROR:{err}')
         push_status({"status": "error", "error": err})
     elif m and not copy_ok:
