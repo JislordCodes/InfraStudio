@@ -74,4 +74,14 @@ for N in 2 3; do
   sed -i "s#localhost:8000/mcp#localhost:$PORT/mcp#" "$H/.gemini/config/mcp_config.json"
   echo "home$N -> $(grep -o 'localhost:[0-9]*' "$H/.gemini/config/mcp_config.json")"
 done
+# Every build and chat question runs as an SSM command, and the agent runs only
+# 5 at once by default, so a sixth user would hang until someone else finished.
+CFG=/etc/amazon/ssm/amazon-ssm-agent.json
+if ! grep -q '"CommandWorkersLimit" : 40' "$CFG" 2>/dev/null; then
+  sed -e 's/"CommandWorkersLimit" : [0-9]*/"CommandWorkersLimit" : 40/' \
+      -e 's/"CommandWorkerBufferLimit" : [0-9]*/"CommandWorkerBufferLimit" : 40/' "$CFG.template" > "$CFG"
+  systemctl restart amazon-ssm-agent
+fi
+echo "ssm workers: $(grep -o '"CommandWorkersLimit" : [0-9]*' "$CFG")"
+
 echo SETUP_DONE

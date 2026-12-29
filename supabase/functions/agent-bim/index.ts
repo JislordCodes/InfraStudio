@@ -386,7 +386,11 @@ export async function handleBim(payload: any): Promise<any> {
   }
 
   let mcpSessionId = payload.mcpSessionId;
-  if (!mcpSessionId) mcpSessionId = await mcpInit("");
+  // On-box engine builds never talk to the MCP server from here. Connecting anyway
+  // made one user's request fail while another user's slot was restarting.
+  const onBoxBuild = payload.action === "build_code"
+    && (typeof Deno !== "undefined" ? Deno.env.get("USE_ANTIGRAVITY_ENGINE") : process.env.USE_ANTIGRAVITY_ENGINE) === "true";
+  if (!mcpSessionId && !onBoxBuild) mcpSessionId = await mcpInit("");
 
   // Whole-structure agentic build: no component-list plan, no per-component
   // sessions - the model gets the raw brief and one continuous tool-calling

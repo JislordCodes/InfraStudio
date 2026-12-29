@@ -20,7 +20,6 @@
  * comes back on each pass.
  */
 import { SSMClient, SendCommandCommand, GetCommandInvocationCommand } from "@aws-sdk/client-ssm";
-import { getMcpUrl, extractText } from "./shared.ts";
 import { extractClashReport, type ClashReport } from "./clash_check.ts";
 import { jevSafe, type ChoiceAnswer } from "./jev_client.ts";
 
@@ -180,7 +179,7 @@ function buildResetSceneScript(): string {
   return `
 # ── New build: start this slot from an empty project ───────────────────────
 RESET_OK=0
-for ATTEMPT in 1 2 3; do
+for ATTEMPT in $(seq 1 40); do
   if curl -s -m 90 -X POST "http://127.0.0.1:$SLOT_PORT/mcp" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"initialize_project","arguments":{"project_name":"InfraStudio Model"}}}' | grep -q 'Successfully initialized'; then
     RESET_OK=1
     break
@@ -241,7 +240,10 @@ flock 209
 TICKET=$(( $(cat /root/agy_jobs/ticket_counter 2>/dev/null || echo 0) + 1 ))
 echo $TICKET > /root/agy_jobs/ticket_counter
 flock -u 209
-touch "/root/agy_jobs/queue/${safeId}.$TICKET"
+# Each waiter holds a lock on its own queue file, so a file nobody holds belongs
+# to a script that died and must not block the line.
+exec 214>"/root/agy_jobs/queue/${safeId}.$TICKET"
+flock 214
 
 exec 211>/root/agy_jobs/slot1.lock
 exec 212>/root/agy_jobs/slot2.lock
@@ -249,25 +251,42 @@ exec 213>/root/agy_jobs/slot3.lock
 
 SLOT=0
 while [ "$SLOT" -eq 0 ]; do
-  if flock -n 211; then SLOT=1
-  elif flock -n 212; then SLOT=2
-  elif flock -n 213; then SLOT=3
-  else
-    AHEAD=$(ls /root/agy_jobs/queue 2>/dev/null | awk -F. -v t="$TICKET" '{n=$NF; if ((n+0) < (t+0)) c++} END{print c+0}')
+  AHEAD=0
+  for f in /root/agy_jobs/queue/*; do
+    [ -e "$f" ] || continue
+    n=\${f##*.}
+    [ "$n" -lt "$TICKET" ] 2>/dev/null || continue
+    if flock -n "$f" true; then rm -f "$f"; else AHEAD=$((AHEAD+1)); fi
+  done
+  # Only the front of the line may take a slot, so nobody is overtaken.
+  if [ "$AHEAD" -eq 0 ]; then
+    if flock -n 211; then SLOT=1
+    elif flock -n 212; then SLOT=2
+    elif flock -n 213; then SLOT=3
+    fi
+  fi
+  if [ "$SLOT" -eq 0 ]; then
     write_status "{\\"status\\":\\"queued\\",\\"position\\":$((AHEAD+1))}"
     sleep 4
   fi
 done
 rm -f "/root/agy_jobs/queue/${safeId}.$TICKET"
+exec 214>&-
 
 case $SLOT in
   1) AGY_HOME=/root ;;
   2) AGY_HOME=/root/slots/home2 ;;
   3) AGY_HOME=/root/slots/home3 ;;
 esac
+CONTAINER=infrastudio-mcp
+[ "$SLOT" -gt 1 ] && CONTAINER=infrastudio-mcp-$SLOT
 SLOT_PORT=$((7999 + SLOT))
 export SLOT_PORT
 write_status "{\\"status\\":\\"building\\",\\"slot\\":$SLOT,\\"elementCount\\":0}"
+
+# A fresh Blender for every build: nothing from the previous user (objects, Python
+# variables, memory growth) can reach this one. Takes about 15 seconds.
+docker restart -t 5 $CONTAINER >/dev/null 2>&1 || echo "WARN: could not restart $CONTAINER"
 
 ${loadBaseModel}
 # Heartbeat: reads the live element count from THIS slot's own MCP server
@@ -284,10 +303,12 @@ COUNT_REQ='{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"execu
     if [ -n "$CNT" ]; then write_status "{\\"status\\":\\"building\\",\\"slot\\":$SLOT,\\"elementCount\\":$CNT}"; fi
     sleep 6
   done
-) &
+) 211>&- 212>&- 213>&- &
 HEARTBEAT_PID=$!
+# If this script is stopped early, the heartbeat must not outlive it.
+trap 'kill $HEARTBEAT_PID 2>/dev/null' EXIT
 
-setsid nohup env HOME=$AGY_HOME agy --model ${AGY_MODEL} --effort ${AGY_EFFORT} -p "$BRIEF" --dangerously-skip-permissions ${addDirFlag} --output-format json --print-timeout 30m > /root/agy_jobs/${safeId}.log 2>&1 < /dev/null &
+setsid nohup env HOME=$AGY_HOME agy --model ${AGY_MODEL} --effort ${AGY_EFFORT} -p "$BRIEF" --dangerously-skip-permissions ${addDirFlag} --output-format json --print-timeout 30m > /root/agy_jobs/${safeId}.log 2>&1 < /dev/null 211>&- 212>&- 213>&- &
 AGY_PID=$!
 wait $AGY_PID
 
@@ -298,7 +319,7 @@ if [ "$ELEMS" = "0" ]; then
   CONV=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("" if str(d.get("status","")).upper()=="ERROR" else d.get("conversation_id",""))' /root/agy_jobs/${safeId}.log 2>/dev/null)
   if [ -n "$CONV" ]; then
     echo "RESUMING_EMPTY_BUILD:$CONV"
-    env HOME=$AGY_HOME agy --conversation "$CONV" --model ${AGY_MODEL} --effort ${AGY_EFFORT} -p "You stopped before creating any geometry: the model is still empty. Continue now. Build everything in your checklist with the tools, then verify and export as instructed. Do not end your turn after only describing what you will do." --dangerously-skip-permissions ${addDirFlag} --output-format json --print-timeout 30m > /root/agy_jobs/${safeId}.resume.log 2>&1 < /dev/null
+    env HOME=$AGY_HOME agy --conversation "$CONV" --model ${AGY_MODEL} --effort ${AGY_EFFORT} -p "You stopped before creating any geometry: the model is still empty. Continue now. Build everything in your checklist with the tools, then verify and export as instructed. Do not end your turn after only describing what you will do." --dangerously-skip-permissions ${addDirFlag} --output-format json --print-timeout 30m > /root/agy_jobs/${safeId}.resume.log 2>&1 < /dev/null 211>&- 212>&- 213>&-
     if [ -s /root/agy_jobs/${safeId}.resume.log ]; then cp /root/agy_jobs/${safeId}.resume.log /root/agy_jobs/${safeId}.log; fi
   fi
 fi
@@ -377,6 +398,14 @@ except Exception:
 # agy reports status ERROR when it hit the time limit or crashed. Whatever scene the
 # slot holds then is partial, so it must not be shown as a finished build.
 agy_failed = isinstance(data, dict) and str(data.get('status', '')).upper() == 'ERROR'
+
+# The engine account has a usage quota. Once it is spent the build ends with nothing
+# made, and "send it again" would be the wrong advice.
+quota_msg = None
+if 'Individual quota reached' in content or 'RESOURCE_EXHAUSTED' in content:
+    _q = re.search(r'Resets in (\\d+h)?(\\d+m)?', content)
+    _wait = ' '.join(x for x in _q.groups() if x) if _q else ''
+    quota_msg = 'InfraStudio Engine has reached its usage limit. Please try again ' + (f'in about {_wait}.' if _wait else 'later.')
 
 url_match = re.search(r'https://\\S+\\.ifc\\S*', resp)
 # The agent sometimes finishes its work and exports but forgets to quote the model
@@ -488,7 +517,10 @@ if url_match:
         pass
     gutted = (final_count is not None and final_count == 0) or (
         base_products is not None and base_products >= 50 and (final_count is None or final_count < base_products * 0.2))
-    if gutted:
+    if quota_msg and (gutted or not final_count):
+        print(f'BUILD_ERROR:{quota_msg}')
+        push_status({"status": "error", "error": quota_msg})
+    elif gutted:
         err = "${baseIfcUrl ? "The edit did not work: the model came back empty or mostly missing, so your existing model was left exactly as it was. Please send the request again." : "The build did not finish: the model came back empty, so nothing was saved. Please send the request again."}"
         print(f'BUILD_ERROR:{err}')
         push_status({"status": "error", "error": err})
@@ -521,7 +553,7 @@ if url_match:
             "partial": bool(agy_failed),
         })
 else:
-    err = resp[-500:]
+    err = quota_msg or resp[-500:]
     print(f'BUILD_ERROR:{err}')
     push_status({"status": "error", "error": err})
 PYEOF
@@ -536,44 +568,13 @@ export async function startAntigravityBuild(brief: string, jobId: string, images
   const res = await ssmClient.send(new SendCommandCommand({
     InstanceIds: [INSTANCE_ID],
     DocumentName: "AWS-RunShellScript",
-    Parameters: { commands: [script] },
+    Parameters: { commands: [script], executionTimeout: ["14400"] }, // queue wait + build + one resume
     TimeoutSeconds: 4500, // 75 min ceiling - up to 35 min waiting on the build lock, then the 30m --print-timeout, plus export overhead
   }));
   const commandId = res.Command?.CommandId;
   if (!commandId) throw new Error("startAntigravityBuild: SendCommand returned no CommandId");
   console.log(`[antigravity_agent] Started build jobId=${jobId} ssmCommandId=${commandId}`);
   return commandId;
-}
-
-/**
- * Live element count straight from the MCP server, bypassing SSM entirely -
- * kept as a fallback for slot 1 only (the one build slot whose MCP port is
- * actually public). Slots 2/3 bind to 127.0.0.1 on the box on purpose (see
- * ec2/setup_mcp_slots.sh), so their progress comes from the S3 status channel
- * (see fetchBuildStatus) instead - this function can no longer see them. Any
- * failure (server still booting, transient network blip) just yields "no
- * count this round", not a thrown error - a best-effort hint, not a critical path.
- */
-async function fetchLiveElementCount(): Promise<number | undefined> {
-  try {
-    const res = await fetch(getMcpUrl(), {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Accept": "application/json, text/event-stream" },
-      signal: AbortSignal.timeout(4000),
-      // Counts the active IFC file. get_scene_info counts Blender objects and goes
-      // stale after the new-build reset.
-      body: JSON.stringify({
-        jsonrpc: "2.0", id: 1, method: "tools/call",
-        params: { name: "execute_ifc_code_tool", arguments: { code: "print('ELEMS=' + str(len(get_ifc_file().by_type('IfcElement'))))" } },
-      }),
-    });
-    const json = await res.json();
-    const text = extractText(json?.result?.content);
-    const found = text?.match(/ELEMS=(\d+)/);
-    return found ? Number(found[1]) : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 interface BuildStatus {
@@ -776,24 +777,9 @@ export async function pollAntigravityBuild(commandId: string, jobId?: string): P
       return { done: true, error: `Build ${status}: ${errText.slice(0, 500)}` };
     }
 
-    // Pending / InProgress / Delayed - SSM gives us nothing usable here (see
-    // buildScript's comment), so read the live element count straight from
-    // the MCP server's own public endpoint instead. Best-effort: a failed
-    // fetch (e.g. Blender still booting) just means no count this round, not
-    // an error worth surfacing.
-    const elementCount = await fetchLiveElementCount();
-    // Without a delay here, a caller that loops this with no pacing of its
-    // own (e.g. the frontend's continuation loop, which has a fixed
-    // max-passes budget) burns through that whole budget in seconds against
-    // a build that runs for minutes.
+    // Pending / InProgress / Delayed, before this build has written its first status.
     await new Promise((r) => setTimeout(r, 8000));
-    return {
-      done: false,
-      elementCount,
-      progressMessage: elementCount !== undefined
-        ? `Building... ${elementCount.toLocaleString()} elements created so far`
-        : "Build starting...",
-    };
+    return { done: false, progressMessage: "Build starting..." };
   } catch (err: any) {
     const msg = String(err?.name || err?.message || err);
     if (msg.includes("InvocationDoesNotExist")) {
@@ -825,7 +811,10 @@ mkdir -p /root/agy_oneshot/home /root/agy_oneshot/work
 # Own agy HOME (no shared conversation state with builds) but the same login/state dir
 mkdir -p /root/agy_oneshot/home/.gemini
 [ -e /root/agy_oneshot/home/.gemini/antigravity-cli ] || ln -s /root/.gemini/antigravity-cli /root/agy_oneshot/home/.gemini/antigravity-cli
-[ -e /root/agy_oneshot/home/.gemini/config ] || ln -s /root/.gemini/config /root/agy_oneshot/home/.gemini/config
+# Its own config with no MCP server: a chat question must never touch a slot's scene.
+[ -L /root/agy_oneshot/home/.gemini/config ] && rm -f /root/agy_oneshot/home/.gemini/config
+[ -d /root/agy_oneshot/home/.gemini/config ] || cp -r /root/.gemini/config /root/agy_oneshot/home/.gemini/config
+echo '{"mcpServers":{}}' > /root/agy_oneshot/home/.gemini/config/mcp_config.json
 echo "${b64(prompt)}" | base64 -d > /root/agy_oneshot/${id}.txt
 cd /root/agy_oneshot/work
 HOME=/root/agy_oneshot/home timeout ${Math.max(20, Math.floor(timeoutMs / 1000) - 10)} agy --model ${CLARIFY_MODEL} -p "$(cat /root/agy_oneshot/${id}.txt)" --dangerously-skip-permissions --output-format json --print-timeout ${Math.max(15, Math.floor(timeoutMs / 1000) - 15)}s 2>/dev/null < /dev/null

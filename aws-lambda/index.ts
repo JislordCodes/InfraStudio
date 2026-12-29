@@ -104,6 +104,24 @@ export const handler = async (event: any, context: any) => {
     let result: any = null;
     const cleanPath = path.replace(/\/$/, ""); // remove trailing slash
 
+    // With the on-box engine each build owns a slot's scene. The older routes drive
+    // slot 1's scene directly (including running code in it) with no lock, so a
+    // request to them would change whichever build is in that slot.
+    if (process.env.USE_ANTIGRAVITY_ENGINE === "true") {
+      const bimActions = ["clarify", "ask_model", "identity", "build_code"];
+      const blocked = /\/(gemini-chat|agent-architect|agent-reviewer)$/.test(cleanPath)
+        || (cleanPath.endsWith("/agent-bim") && !bimActions.includes(payload.action));
+      if (blocked) {
+        return {
+          statusCode: 410,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+          body: JSON.stringify({ error: "This endpoint is no longer available." })
+        };
+      }
+      // build_code with is_edit would fall through to the old direct pipeline.
+      if (payload.plan) delete payload.plan.is_edit;
+    }
+
     if (cleanPath.endsWith("/agent-interpreter")) {
       result = await handleInterpreter(payload);
     } else if (cleanPath.endsWith("/agent-architect")) {
