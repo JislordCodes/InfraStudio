@@ -11,7 +11,7 @@ import { randomBytes } from "node:crypto";
 import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 
 const REGION = process.env.AWS_REGION || "eu-north-1";
-const BUCKET = process.env.REVIEW_BUCKET || "infrastudio-ifc-models-343262620843";
+const BUCKET = process.env.REVIEW_BUCKET || "infrastudio-ifc-models-377490275537";
 const s3 = new S3Client({ region: REGION });
 
 const MAX_MODEL_BYTES = 120 * 1024 * 1024;
