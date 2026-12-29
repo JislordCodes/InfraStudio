@@ -172,8 +172,9 @@ rm -f "$BASE_FILE"
 }
 
 /**
- * New-build mode: shell lines that reset THIS slot's MCP scene to a fresh, empty IFC4 project
+ * Shell lines that wait for THIS slot's engine and reset its scene to a fresh, empty IFC4 project
  * before agy starts, so nothing from the slot's previous build can leak into the new model.
+ * Edit builds then load their own model over it.
  */
 function buildResetSceneScript(): string {
   return `
@@ -197,10 +198,11 @@ function buildScript(brief: string, jobId: string, images: ReferenceImage[] = []
   const safeId = safeJobId(jobId);
   const briefB64 = b64(brief);
   const imageFetch = buildImageFetchScript(jobId, images);
-  // Edit builds load the existing model into the slot. New builds must start from an empty project:
-  // a slot keeps its last model in memory, and relying on the agent to call initialize_project
-  // let a cheaper model skip it, so a "wall" came back inside the previous build's shed.
-  const loadBaseModel = baseIfcUrl ? buildLoadBaseModelScript(safeId, baseIfcUrl) : buildResetSceneScript();
+  // Every build starts from an empty project: relying on the agent to call initialize_project let a
+  // cheaper model skip it, so a "wall" came back inside the previous build's shed. The reset also
+  // retries until the freshly restarted engine answers, so edit builds need it too - loading the
+  // existing model straight after the restart failed with "connection reset by peer".
+  const loadBaseModel = buildResetSceneScript() + (baseIfcUrl ? buildLoadBaseModelScript(safeId, baseIfcUrl) : "");
   const addDirFlag = images.length ? `--add-dir ${refImageDir(jobId)}` : "";
   const inner = `#!/bin/bash
 export HOME=/root
