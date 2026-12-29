@@ -6,8 +6,8 @@
 #   AWS_PROFILE=... EMAIL=you@example.com bash ec2/credit_guard/setup.sh
 set -euo pipefail
 export AWS_REGION="${AWS_REGION:-eu-north-1}" AWS_PAGER=""
-THRESHOLD="${THRESHOLD:-110}"
-WARN="${WARN:-100}"
+THRESHOLD="${THRESHOLD:-190}"
+WARN="${WARN:-180}"
 MIN_LEFT="${MIN_LEFT:-10}"
 EMAIL="${EMAIL:?set EMAIL to the address that gets the warnings}"
 NAME=infrastudio-credit-guard
@@ -25,15 +25,15 @@ cat > "$work/budget.json" <<JSON
  "BudgetLimit":{"Amount":"$THRESHOLD","Unit":"USD"},
  "CostTypes":{"IncludeCredit":false,"IncludeRefund":false}}
 JSON
-if ! aws budgets describe-budget --account-id "$ACCOUNT" --budget-name $NAME >/dev/null 2>&1; then
-  notes=""
-  for t in "$WARN" "$THRESHOLD"; do
-    notes="$notes{\"Notification\":{\"NotificationType\":\"ACTUAL\",\"ComparisonOperator\":\"GREATER_THAN\",\"Threshold\":$t,\"ThresholdType\":\"ABSOLUTE_VALUE\"},\"Subscribers\":[{\"SubscriptionType\":\"EMAIL\",\"Address\":\"$EMAIL\"}]},"
-  done
-  echo "[${notes%,}]" > "$work/notifications.json"
-  aws budgets create-budget --account-id "$ACCOUNT" --budget file://$work/budget.json \
-    --notifications-with-subscribers file://$work/notifications.json
-fi
+# Recreated on every run so that changed thresholds take effect.
+aws budgets delete-budget --account-id "$ACCOUNT" --budget-name $NAME >/dev/null 2>&1 || true
+notes=""
+for t in "$WARN" "$THRESHOLD"; do
+  notes="$notes{\"Notification\":{\"NotificationType\":\"ACTUAL\",\"ComparisonOperator\":\"GREATER_THAN\",\"Threshold\":$t,\"ThresholdType\":\"ABSOLUTE_VALUE\"},\"Subscribers\":[{\"SubscriptionType\":\"EMAIL\",\"Address\":\"$EMAIL\"}]},"
+done
+echo "[${notes%,}]" > "$work/notifications.json"
+aws budgets create-budget --account-id "$ACCOUNT" --budget file://$work/budget.json \
+  --notifications-with-subscribers file://$work/notifications.json
 
 cat > "$work/trust.json" <<JSON
 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"lambda.amazonaws.com"},"Action":"sts:AssumeRole"}]}
