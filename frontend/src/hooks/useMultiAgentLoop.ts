@@ -205,11 +205,21 @@ export async function runAntigravityBuild(
     while (bimRes.status === 'continue' && continuePasses < maxContinuePasses) {
       continuePasses++;
       if (bimRes.progress) pushStep(bimRes.progress);
-      bimRes = await callEdge('agent-bim', {
-        action: 'build_code',
-        plan: { client_requirements: userMessage, continuation: bimRes.continuation },
-        mcpSessionId: sessionId,
-      });
+      // A status check only reads, so it is safe to repeat. One dropped
+      // connection must not fail the chat while the build carries on.
+      for (let attempt = 1; ; attempt++) {
+        try {
+          bimRes = await callEdge('agent-bim', {
+            action: 'build_code',
+            plan: { client_requirements: userMessage, continuation: bimRes.continuation },
+            mcpSessionId: sessionId,
+          });
+          break;
+        } catch (err) {
+          if (attempt >= 8) throw err;
+          await new Promise((r) => setTimeout(r, attempt * 3000));
+        }
+      }
       sessionId = bimRes.mcpSessionId || sessionId;
       if (bimRes.status === 'continue') onPersist?.({ continuation: bimRes.continuation, sessionId });
     }
