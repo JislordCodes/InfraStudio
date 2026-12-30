@@ -28,6 +28,7 @@ import {
   type MeshData,
 } from './geom.ts';
 import { buildDrawingModel, type DrawingModel, type SpacePoint } from './drawing/model.ts';
+import type { LevelRooms } from './drawing/model.ts';
 import type {
   Box6,
   CutSegment,
@@ -977,6 +978,12 @@ export class IfcEngine {
   /** Everything a drawing set needs, in model metres. */
   drawingModel(): DrawingModel {
     return buildDrawingModel(this.table(), this.meshes, this.spacePoints(), this.doorOperations());
+  }
+
+  /** The rooms on each level, as labelled on the plans. */
+  rooms(): LevelRooms[] {
+    const model = buildDrawingModel(this.table(), this.meshes, this.spacePoints(), this.doorOperations(), true);
+    return model.plans.map((p) => ({ level: p.name, rooms: p.rooms }));
   }
 
   /** Cuts every element with a plane. `onlyAbove` and `onlyBelow` limit plan cuts to a storey's own elements. */

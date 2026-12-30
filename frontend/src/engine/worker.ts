@@ -71,6 +71,9 @@ ctx.onmessage = async (ev: MessageEvent<Call>) => {
       case 'drawings':
         result = engine(String(args.key)).drawingModel();
         break;
+      case 'rooms':
+        result = engine(String(args.key)).rooms();
+        break;
       case 'dispose':
         engines.get(String(args.key))?.dispose();
         engines.delete(String(args.key));

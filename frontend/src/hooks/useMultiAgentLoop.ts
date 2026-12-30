@@ -90,7 +90,7 @@ export async function askQuestion(messages: { role: string; content: string }[],
       'apikey': SUPABASE_ANON_KEY,
       'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
     },
-    body: JSON.stringify({ messages, forceQuestion: true, modelContext: modelContext ? modelContext.slice(0, 9000) : undefined }),
+    body: JSON.stringify({ messages, forceQuestion: true, modelContext: modelContext ? modelContext.slice(0, 60000) : undefined }),
     signal: AbortSignal.timeout(110000),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);

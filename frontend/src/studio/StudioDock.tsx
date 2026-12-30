@@ -11,7 +11,7 @@ import { pinsFor, rememberedReview } from './reviewPins';
 import { DrawingsPanel } from './DrawingsPanel';
 import { Spinner } from './ui';
 import { getReview, type Review } from '../lib/review';
-import { summarizeModel } from '../engine/summary';
+import { summarizeModel, type ModelContext } from '../engine/summary';
 
 type Tab = 'edit' | 'schedule' | 'rules' | 'ask' | 'share' | 'drawings';
 
@@ -31,7 +31,7 @@ interface Props {
   /** The app points this at the studio so clicks in the viewer select elements. */
   pickRef: { current: ((el: PickedElement | null) => void) | null };
   /** Receives a text description of the open model for the chat, or null when there is none. */
-  onSummary?: (summary: string | null) => void;
+  onSummary?: (summary: ModelContext | null) => void;
 }
 
 export function StudioDock({ viewerRef, loaded, onAdopt, pickRef, onSummary }: Props) {
@@ -46,9 +46,10 @@ export function StudioDock({ viewerRef, loaded, onAdopt, pickRef, onSummary }: P
     if (!onSummary) return;
     if (studio.table && studio.schedule) {
       const priced = studio.bill ? { bill: studio.bill, settings: studio.settings } : undefined;
-      onSummary(summarizeModel(studio.table, studio.schedule, studio.rules, studio.overlaps.length, priced));
+      const text = summarizeModel(studio.table, studio.schedule, studio.rules, studio.overlaps.length, priced, studio.rooms);
+      onSummary({ url: studio.modelUrl, text });
     } else onSummary(null);
-  }, [studio.table, studio.schedule, studio.rules, studio.overlaps, studio.bill, studio.settings, onSummary]);
+  }, [studio.table, studio.schedule, studio.rules, studio.overlaps, studio.bill, studio.settings, studio.rooms, studio.modelUrl, onSummary]);
   const [tab, setTab] = useState<Tab | null>(null);
   const [saving, setSaving] = useState(false);
   const [review, setReview] = useState<Review | null>(null);

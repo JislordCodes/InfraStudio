@@ -3,11 +3,46 @@
 
 import type { ModelTable } from './types';
 import { formatQuantity, type Schedule } from './schedule';
-import { billTotals, formatMoney, round2, type Bill, type BillSettings } from './boq';
+import { amountOf, billTotals, formatMoney, round2, type Bill, type BillSettings } from './boq';
+import { cleanName, openingTypes } from './tags';
+import type { LevelRooms } from './drawing/model';
 import type { RuleReport } from './rules';
 
-const MAX_CLASSES = 18;
-const MAX_BILL_ITEMS = 40;
+const MAX_CLASSES = 30;
+const MAX_BILL_ITEMS = 200;
+const MAX_ROOMS = 120;
+const MAX_FINDINGS = 30;
+/** the chat service takes this much; the element list, which comes last, gives way first */
+export const CONTEXT_LIMIT = 60000;
+
+/** A description of one model, with the URL it was measured from (null for a local file). */
+export interface ModelContext {
+  url: string | null;
+  text: string;
+}
+
+/** Every element, under its level and class, with the names that share a size on one line. */
+function elementList(table: ModelTable): string[] {
+  const s = table.unitScale || 1;
+  const n2 = (v: number) => (v * s).toFixed(2);
+  const groups = new Map<string, Map<string, Map<string, number>>>();
+  for (const e of table.elements) {
+    const head = `${e.storey ?? 'No level'}, ${e.cls}`;
+    const size = `${n2(e.size.length)}x${n2(e.size.thickness)}x${n2(e.size.height)}`;
+    const name = cleanName(e.name) || 'unnamed';
+    const sizes = groups.get(head) ?? groups.set(head, new Map()).get(head)!;
+    const names = sizes.get(size) ?? sizes.set(size, new Map()).get(size)!;
+    names.set(name, (names.get(name) ?? 0) + 1);
+  }
+  const lines: string[] = [];
+  for (const [head, sizes] of [...groups].sort((a, b) => a[0].localeCompare(b[0]))) {
+    lines.push(`${head}:`);
+    for (const [size, names] of sizes) {
+      lines.push(`- ${size}: ${[...names].map(([n, c]) => (c > 1 ? `${n} x${c}` : n)).join(', ')}`);
+    }
+  }
+  return lines;
+}
 
 const n1 = (v: number) => (Math.round(v * 10) / 10).toString();
 
@@ -99,6 +134,7 @@ export function summarizeModel(
   rules?: RuleReport | null,
   overlapCount = 0,
   cost?: { bill: Bill; settings: BillSettings },
+  rooms?: LevelRooms[] | null,
 ): string {
   const lines: string[] = [];
   lines.push(`Project: ${table.project || 'untitled'}`);
@@ -134,9 +170,41 @@ export function summarizeModel(
     lines.push('Elements by storey: ' + schedule.storeys.map((s) => `${s.storey} ${s.count}`).join(', '));
   }
 
+  if (table.storeys.length > 0) {
+    const byLevel = new Map<string, Map<string, number>>();
+    for (const e of table.elements) {
+      const level = e.storey ?? 'no level';
+      const classes = byLevel.get(level) ?? byLevel.set(level, new Map()).get(level)!;
+      classes.set(e.cls, (classes.get(e.cls) ?? 0) + 1);
+    }
+    lines.push('Count of each class on each level:');
+    for (const [level, classes] of byLevel) {
+      lines.push(`- ${level}: ${[...classes].sort((a, b) => b[1] - a[1]).map(([c, k]) => `${c} ${k}`).join(', ')}`);
+    }
+  }
+
+  const found = (rooms ?? []).flatMap((l) => l.rooms.map((r) => `- ${l.level}: ${r.number} ${r.name}, ${n1(r.area)} m2`));
+  if (found.length) {
+    lines.push(`Rooms (${found.length}, areas measured inside the walls; a name may be inferred from what the room contains):`);
+    lines.push(...found.slice(0, MAX_ROOMS));
+  }
+
+  const types = openingTypes(table);
+  if (types.length) {
+    lines.push('Door and window types (mark, width x height in mm, count by level):');
+    for (const t of types) {
+      const levels = Object.entries(t.levels).map(([l, c]) => `${l} ${c}`).join(', ');
+      lines.push(`- ${t.tag} ${t.lift ? 'lift door' : t.kind} ${t.width} x ${t.height}, ${t.ids.length} no (${levels})${t.material ? `, ${t.material}` : ''}`);
+    }
+  }
+
   if (cost) {
     lines.push('Bill of quantities, NRM2 work sections (ref, description, quantity):');
-    for (const i of cost.bill.items.slice(0, MAX_BILL_ITEMS)) lines.push(`- ${i.ref} ${i.description}: ${round2(i.quantity)} ${i.unit}`);
+    for (const i of cost.bill.items.slice(0, MAX_BILL_ITEMS)) {
+      const rate = cost.settings.rates[i.key];
+      const priced = rate ? ` at ${formatMoney(rate, cost.settings.currency)} = ${formatMoney(amountOf(i, cost.settings), cost.settings.currency)}` : '';
+      lines.push(`- ${i.ref} ${i.description}: ${round2(i.quantity)} ${i.unit}${priced}`);
+    }
     if (cost.bill.items.length > MAX_BILL_ITEMS) lines.push(`- and ${cost.bill.items.length - MAX_BILL_ITEMS} more items`);
     const t = billTotals(cost.bill, cost.settings);
     lines.push(
@@ -179,7 +247,23 @@ export function summarizeModel(
     const fails = rules.findings.filter((f) => f.severity === 'fail').length;
     const warns = rules.findings.length - fails;
     lines.push(`Code check: ${fails} failures, ${warns} warnings`);
+    for (const f of rules.findings.slice(0, MAX_FINDINGS)) {
+      lines.push(`- ${f.severity}: ${f.elementName}${f.storey ? ` on ${f.storey}` : ''}: ${f.message}`);
+    }
+    if (rules.findings.length > MAX_FINDINGS) lines.push(`- and ${rules.findings.length - MAX_FINDINGS} more findings`);
   }
   lines.push(...sketchModel(table));
-  return lines.join('\n');
+
+  lines.push('Every element, by level and class (length x thickness x height in metres, then the names that size):');
+  let used = lines.join('\n').length;
+  const list = elementList(table);
+  for (let i = 0; i < list.length; i++) {
+    used += list[i].length + 1;
+    if (used > CONTEXT_LIMIT - 100) {
+      lines.push(`- ${list.length - i} more lines of the element list are left out for length`);
+      break;
+    }
+    lines.push(list[i]);
+  }
+  return lines.join('\n').slice(0, CONTEXT_LIMIT);
 }

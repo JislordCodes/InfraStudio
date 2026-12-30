@@ -55,6 +55,11 @@ export interface Room {
   y: number;
 }
 
+export interface LevelRooms {
+  level: string;
+  rooms: Room[];
+}
+
 export interface Plan {
   name: string;
   elevation: number;
@@ -496,6 +501,8 @@ export function buildDrawingModel(
   meshes: Map<number, MeshData>,
   spaces: SpacePoint[],
   operations: Map<number, string>,
+  /** skip sections and elevations when only the rooms are wanted */
+  plansOnly = false,
 ): DrawingModel {
   const openings = openingTypes(table);
   const tags = tagMap(openings);
@@ -521,6 +528,8 @@ export function buildDrawingModel(
   // levels that actually have walls get a plan
   const planned = levels.filter((l) => core.some((e) => e.bbox[2] < l.elevation + 1.2 && e.bbox[5] > l.elevation + 1.2)).slice(0, 10);
   const plans = planned.map((l, i) => buildPlan(l.name, l.elevation, i, table, meshes, spaces, operations, tags, extent));
+
+  if (plansOnly) return { project: table.project, levels, plans, sections: [], elevations: [], grid, openings, extent };
 
   const all: Item[] = table.elements.flatMap((e) => (meshes.get(e.id) ? [{ id: e.id, cls: e.cls, mesh: meshes.get(e.id)! }] : []));
   // fittings inside the building do not show on an elevation

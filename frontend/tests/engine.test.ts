@@ -315,4 +315,23 @@ describe('summarizeModel', () => {
     expect(text).toMatch(/Elements: [0-9]+/);
     eng.dispose();
   });
+
+  it('gives the chat the rooms, the door types, every element and its size', async () => {
+    const { summarizeModel, CONTEXT_LIMIT } = await import('../src/engine/summary.ts');
+    const { buildSchedule } = await import('../src/engine/schedule.ts');
+    const { runRules } = await import('../src/engine/rules.ts');
+    const { eng, table } = load();
+    const rooms = eng.rooms();
+    const text = summarizeModel(table, buildSchedule(table), runRules(table), 0, { bill: buildBill(table), settings: DEFAULT_SETTINGS }, rooms);
+    expect(rooms.flatMap((l) => l.rooms).length).toBeGreaterThan(0);
+    expect(text).toContain('Rooms (');
+    expect(text).toContain('Door and window types');
+    expect(text).toContain('D01 door');
+    expect(text).toContain('Count of each class on each level');
+    expect(text).toContain('Every element, by level and class');
+    for (const e of table.elements) if (e.name) expect(text).toContain(e.name.replace(/_+/g, ' ').trim());
+    expect(text).not.toContain('left out for length');
+    expect(text.length).toBeLessThanOrEqual(CONTEXT_LIMIT);
+    eng.dispose();
+  });
 });

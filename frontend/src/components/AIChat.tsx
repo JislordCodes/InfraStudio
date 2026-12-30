@@ -4,6 +4,7 @@ import { runAntigravityBuild, clarifyBrief, askQuestion, type ActiveBuildState, 
 import { classifyIntent } from '../../../supabase/functions/_shared/intent';
 import { isSharedSlotModelUrl, SHARED_MODEL_MESSAGE } from '../../../supabase/functions/_shared/modelKeys';
 import { useSessions, type ChatMessage } from '../hooks/useSessions';
+import type { ModelContext } from '../engine/summary';
 import { supabase } from '../lib/supabase';
 import { addVersion, listVersions, type IfcVersion } from '../lib/versions';
 import { STAGES, nextStage, stageIndex, loadStageState, saveStageState, clearStageState, loadStagedPref, saveStagedPref, type StageId } from '../lib/stages';
@@ -101,7 +102,7 @@ interface AIChatProps {
   adoptModel?: { nonce: number; url: string; label: string; elementCount?: number; fileSize?: number } | null;
   onAdoptHandled?: () => void;
   /** Text description of the open model, sent with chat questions so answers use the real model. */
-  modelSummary?: string | null;
+  modelSummary?: ModelContext | null;
 }
 
 export const AIChat: React.FC<AIChatProps> = ({ onLoadIfcUrl, onActiveIfcUrlChange, onClearModel, importRequest, onImportHandled, onImportFailed, adoptModel, onAdoptHandled, modelSummary }) => {
@@ -451,6 +452,19 @@ export const AIChat: React.FC<AIChatProps> = ({ onLoadIfcUrl, onActiveIfcUrlChan
     return `${intro}\n\n${lines.join('\n')}\n\nAnswer in one message (e.g. "30 storeys, steel frame, podium"), or skip and I'll use the defaults.`;
   };
 
+  const summaryRef = useRef<ModelContext | null | undefined>(modelSummary);
+  summaryRef.current = modelSummary;
+
+  /** The description of this chat's own model. A model still being measured is waited for,
+   *  and another chat's model is never used in its place. */
+  const contextFor = async (url: string | null): Promise<string | null> => {
+    // a chat with no model of its own: only what is on screen, which is emptied on switching chats
+    if (!url) return summaryRef.current?.text ?? null;
+    const until = Date.now() + 30000;
+    while (summaryRef.current?.url !== url && Date.now() < until) await new Promise(r => setTimeout(r, 500));
+    return summaryRef.current?.url === url ? summaryRef.current.text : null;
+  };
+
   const appendAssistant = async (sid: string, msg: ChatMessage) => {
     if (sid === activeSessionIdRef.current) setMessages(prev => [...prev, msg]);
     await saveMessage(sid, { role: msg.role, content: msg.content });
@@ -517,9 +531,15 @@ export const AIChat: React.FC<AIChatProps> = ({ onLoadIfcUrl, onActiveIfcUrlChan
       if (wantsAnswer) {
         setCurrentSteps(['💬 Answering your question...']);
         try {
-          const history = [...messages.filter(m => m.role === 'user' || m.role === 'assistant').slice(-11), userMsg]
+          const past = messages.filter(m => (m.role === 'user' || m.role === 'assistant') && m.content);
+          const recent = past.slice(-10);
+          // the first request says what the project is, so it is kept however long the chat gets
+          const first = past.find(m => m.role === 'user');
+          const history = [...(first && !recent.includes(first) ? [first] : []), ...recent, userMsg]
             .map(m => ({ role: m.role, content: m.content }));
-          await appendAssistant(sid, { role: 'assistant', content: await askQuestion(history, modelSummary) });
+          const shown = viewingVersion != null ? versions.find(v => v.version === viewingVersion)?.ifc_url : undefined;
+          const own = activeSessionId ? shown || sessions.find(s => s.id === sid)?.last_ifc_url || null : null;
+          await appendAssistant(sid, { role: 'assistant', content: await askQuestion(history, await contextFor(own)) });
         } catch {
           await appendAssistant(sid, { role: 'assistant', content: 'I could not answer that just now. Nothing was built or changed. Try again in a moment.' });
         }

@@ -69,6 +69,8 @@ for N in 2 3; do
   # (a dangling link is fine and starts working once /root/.gemini/antigravity-cli exists).
   rm -rf "$H/.gemini/antigravity-cli"
   ln -sfn /root/.gemini/antigravity-cli "$H/.gemini/antigravity-cli"
+  # newer logins also need this file beside it
+  ln -sfn /root/.gemini/antigravity-unified-session "$H/.gemini/antigravity-unified-session"
   rm -rf "$H/.gemini/config"
   cp -r /root/.gemini/config "$H/.gemini/config"
   sed -i "s#localhost:8000/mcp#localhost:$PORT/mcp#" "$H/.gemini/config/mcp_config.json"

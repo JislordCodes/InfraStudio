@@ -7,6 +7,7 @@ import type { CostBasis } from '../engine/query';
 import { findOverlaps, type Overlap } from '../engine/overlaps';
 import { runRules, type RuleReport } from '../engine/rules';
 import type { EditInfo, EditOp, ElementRecord, ModelTable } from '../engine/types';
+import type { LevelRooms } from '../engine/drawing/model';
 import { supabase } from '../lib/supabase';
 
 const KEY = 'main';
@@ -82,6 +83,10 @@ export interface Studio {
   markSaved: (url: string) => void;
   engine: EngineClient | null;
   engineKey: string;
+  /** where the measured model came from: its URL, or null for a local file */
+  modelUrl: string | null;
+  /** rooms of the measured model, or null while they are being found */
+  rooms: LevelRooms[] | null;
 }
 
 export function useStudio(viewerRef: RefObject<IfcViewerHandle | null>, loaded: LoadedModel | null): Studio {
@@ -96,6 +101,8 @@ export function useStudio(viewerRef: RefObject<IfcViewerHandle | null>, loaded: 
   const [busy, setBusy] = useState(false);
   const [edited, setEdited] = useState(false);
   const [cleanUrl, setCleanUrl] = useState<string | null>(null);
+  const [modelUrl, setModelUrl] = useState<string | null>(null);
+  const [found, setFound] = useState<{ table: ModelTable; rooms: LevelRooms[] } | null>(null);
   const undoRef = useRef<Uint8Array[]>([]);
   const redoRef = useRef<Uint8Array[]>([]);
   const [, bump] = useState(0);
@@ -110,8 +117,21 @@ export function useStudio(viewerRef: RefObject<IfcViewerHandle | null>, loaded: 
 
   // A different model reached the viewer: read and measure it.
   useEffect(() => {
-    if (!loaded) return;
     const token = ++openToken.current;
+    if (!loaded) {
+      // The viewer was emptied, so nothing measured from the old model may linger.
+      setStatus('idle');
+      setError(null);
+      setTable(null);
+      setOpened(null);
+      setModelUrl(null);
+      setPickedGuid(null);
+      setEdited(false);
+      setCleanUrl(null);
+      undoRef.current = [];
+      redoRef.current = [];
+      return;
+    }
     setStatus('reading');
     setError(null);
     setPickedGuid(null);
@@ -125,6 +145,7 @@ export function useStudio(viewerRef: RefObject<IfcViewerHandle | null>, loaded: 
       .then((t) => {
         if (token !== openToken.current) return;
         setTable(t);
+        setModelUrl(loaded.url ?? null);
         setStatus('ready');
         setOpened({ table: t, overlaps: findOverlaps(t.elements).length });
       })
@@ -251,7 +272,22 @@ export function useStudio(viewerRef: RefObject<IfcViewerHandle | null>, loaded: 
   const undo = useCallback(() => travel(undoRef.current, redoRef.current), [travel]);
   const redo = useCallback(() => travel(redoRef.current, undoRef.current), [travel]);
 
+  useEffect(() => {
+    if (!table || !engineRef.current) return;
+    let live = true;
+    engineRef.current
+      .rooms(KEY)
+      .then((rooms) => {
+        if (live) setFound({ table, rooms });
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [table]);
+
   const markSaved = useCallback((url: string) => {
+    setModelUrl(url);
     setCleanUrl(url);
     setEdited(false);
   }, []);
@@ -296,5 +332,7 @@ export function useStudio(viewerRef: RefObject<IfcViewerHandle | null>, loaded: 
     cleanUrl, setCleanUrl, markSaved,
     engine: engineRef.current,
     engineKey: KEY,
+    modelUrl,
+    rooms: found && found.table === table ? found.rooms : null,
   };
 }

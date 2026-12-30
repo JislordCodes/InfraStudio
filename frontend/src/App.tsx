@@ -6,6 +6,7 @@ import { StudioDock } from './studio/StudioDock';
 import { ReviewMode } from './studio/ReviewMode';
 import type { AdoptRequest, LoadedModel } from './studio/useStudio';
 import { reviewIdFromLocation } from './lib/review';
+import type { ModelContext } from './engine/summary';
 import './index.css';
 
 function App() {
@@ -27,7 +28,7 @@ function App() {
   // The loaded model's bytes, handed to the studio so it can measure and edit the same file.
   const [loaded, setLoaded] = useState<LoadedModel | null>(null);
   const [adopt, setAdopt] = useState<AdoptRequest | null>(null);
-  const [modelSummary, setModelSummary] = useState<string | null>(null);
+  const [modelSummary, setModelSummary] = useState<ModelContext | null>(null);
   const [picked, setPicked] = useState<PickedElement | null>(null);
   const pickRef = useRef<((el: PickedElement | null) => void) | null>(null);
 
@@ -172,6 +173,7 @@ function App() {
             onActiveIfcUrlChange={handleActiveIfcUrlChange}
             onClearModel={() => {
               void viewerRef.current?.clearModels();
+              setLoaded(null);
               setCurrentIfcUrl(null);
             }}
             importRequest={importFile}

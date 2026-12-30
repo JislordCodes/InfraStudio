@@ -57,7 +57,7 @@ async function answerQuestion(messages: any[], latestText: string, modelContext 
   const history = (Array.isArray(messages) ? messages : [])
     .filter((m: any) => m?.role === "user" || m?.role === "assistant")
     .slice(-12)
-    .map((m: any) => ({ role: m.role, content: String(m.content || "").slice(0, 4000) }));
+    .map((m: any) => ({ role: m.role, content: String(m.content || "").slice(0, m.role === "user" ? 3000 : 1500) }));
   let answer = "";
   // The production box answers through the build agent's one-shot channel
   // (about 13 s, no tools). The direct model call is the fallback.
@@ -77,7 +77,7 @@ async function answerQuestion(messages: any[], latestText: string, modelContext 
     }
   }
   if (!answer) {
-    answer = "I read that as a question, so I did not change the model. For counts, sizes and costs, use Ask in the Studio dock under the viewer. To change something, tell me what to change.";
+    answer = "I could not reach the engine to answer that. Nothing was built or changed. Try again in a moment.";
   }
   return {
     intent: "question",
@@ -116,7 +116,7 @@ export async function handleInterpreter(payload: any): Promise<any> {
   // build, which would start a build and change the user's model.
   const heuristicIntent = classifyIntent(String(latestText));
   if (payload.forceQuestion === true || heuristicIntent === "question") {
-    return await answerQuestion(messages, String(latestText), String(payload.modelContext || "").slice(0, 9000));
+    return await answerQuestion(messages, String(latestText), String(payload.modelContext || "").slice(0, 60000));
   }
 
   // When OpenHands owns the actual build (a real coding agent doing its own
@@ -163,7 +163,7 @@ export async function handleInterpreter(payload: any): Promise<any> {
   }
 
   if (result?.intent === "question" && heuristicIntent !== "action") {
-    return await answerQuestion(messages, String(latestText), String(payload.modelContext || "").slice(0, 9000));
+    return await answerQuestion(messages, String(latestText), String(payload.modelContext || "").slice(0, 60000));
   }
 
   const priorAssistantText = Array.isArray(messages)

@@ -19,6 +19,7 @@
  * frontend's continuation loop already renders whatever `progress` string
  * comes back on each pass.
  */
+import { gzipSync } from "node:zlib";
 import { SSMClient, SendCommandCommand, GetCommandInvocationCommand } from "@aws-sdk/client-ssm";
 import { extractClashReport, type ClashReport } from "./clash_check.ts";
 import { jevSafe, type ChoiceAnswer } from "./jev_client.ts";
@@ -280,6 +281,8 @@ case $SLOT in
   2) AGY_HOME=/root/slots/home2 ;;
   3) AGY_HOME=/root/slots/home3 ;;
 esac
+# Without this file beside it, agy treats the shared login as signed out.
+if [ "$SLOT" -gt 1 ]; then ln -sfn /root/.gemini/antigravity-unified-session "$AGY_HOME/.gemini/antigravity-unified-session"; fi
 CONTAINER=infrastudio-mcp
 [ "$SLOT" -gt 1 ] && CONTAINER=infrastudio-mcp-$SLOT
 SLOT_PORT=$((7999 + SLOT))
@@ -835,11 +838,13 @@ mkdir -p /root/agy_oneshot/home /root/agy_oneshot/work
 # Own agy HOME (no shared conversation state with builds) but the same login/state dir
 mkdir -p /root/agy_oneshot/home/.gemini
 [ -e /root/agy_oneshot/home/.gemini/antigravity-cli ] || ln -s /root/.gemini/antigravity-cli /root/agy_oneshot/home/.gemini/antigravity-cli
+# Without this file beside it, agy treats the shared login as signed out.
+ln -sfn /root/.gemini/antigravity-unified-session /root/agy_oneshot/home/.gemini/antigravity-unified-session
 # Its own config with no MCP server: a chat question must never touch a slot's scene.
 [ -L /root/agy_oneshot/home/.gemini/config ] && rm -f /root/agy_oneshot/home/.gemini/config
 [ -d /root/agy_oneshot/home/.gemini/config ] || cp -r /root/.gemini/config /root/agy_oneshot/home/.gemini/config
 echo '{"mcpServers":{}}' > /root/agy_oneshot/home/.gemini/config/mcp_config.json
-echo "${b64(prompt)}" | base64 -d > /root/agy_oneshot/${id}.txt
+echo "${gzipSync(prompt).toString("base64")}" | base64 -d | gunzip > /root/agy_oneshot/${id}.txt
 cd /root/agy_oneshot/work
 HOME=/root/agy_oneshot/home timeout ${Math.max(20, Math.floor(timeoutMs / 1000) - 10)} agy --model ${CLARIFY_MODEL} -p "$(cat /root/agy_oneshot/${id}.txt)" --dangerously-skip-permissions --output-format json --print-timeout ${Math.max(15, Math.floor(timeoutMs / 1000) - 15)}s 2>/dev/null < /dev/null
 rm -f /root/agy_oneshot/${id}.txt
