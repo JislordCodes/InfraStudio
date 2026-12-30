@@ -25,8 +25,8 @@ import { jevSafe, type ChoiceAnswer } from "./jev_client.ts";
 
 const INSTANCE_ID = "i-00762ff3060cb9c47";
 const REGION = "eu-north-1";
-const AGY_MODEL = "gemini-4-carbon-high";
-const AGY_EFFORT = "high"; // carbon tops out at high; hydrogen and neon go to xhigh
+const AGY_MODEL = "gemini-4-carbon-medium";
+const AGY_EFFORT = "medium"; // carbon tops out at high; hydrogen and neon go to xhigh
 // Short one-shot answers (chat questions, clarifying questions, Studio Ask).
 // carbon-high thinks for 50-70 s, which hits the box timeout and returns
 // nothing; carbon-medium answers in about 13 s.

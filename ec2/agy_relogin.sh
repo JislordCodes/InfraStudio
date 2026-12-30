@@ -11,10 +11,10 @@ rm -f "$T"
 echo
 echo "1) Open the link below in your browser"
 echo "2) Sign in with the Google account that has Antigravity"
-echo "3) Copy the code shown, paste it here and press Enter - you have 60 seconds"
+echo "3) Copy the code shown, paste it here and press Enter"
 echo
-agy --model gemini-4-carbon-low -p "Reply with the word ok" --dangerously-skip-permissions --output-format text
-if [ ! -s "$T" ]; then
+agy login --no-browser
+if ! agy login --status >/dev/null 2>&1; then
   echo; echo "Login did not complete - restoring the old login."
   cp -a "$B" "$T" 2>/dev/null
   exit 1
