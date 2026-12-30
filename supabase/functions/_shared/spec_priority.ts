@@ -18,3 +18,13 @@ Process (mandatory): before writing any geometry, write out a numbered SPEC CHEC
 
 /** Rendering or screenshotting crashes the headless Blender backend and wipes the scene. */
 export const NO_RENDER_RULE = `IMPORTANT backend safety rule: NEVER call capture_blender_3dviewport_screenshot and NEVER render or screenshot anything (no bpy.ops.render, no viewport capture). The headless Blender backend crashes and restarts with an empty project, which loses the model. Verify only with get_scene_info, get_ifc_scene_overview and execute_ifc_code_tool measurements.`;
+
+/**
+ * The bill of quantities and the drawings are measured from the IFC data, not from what the model
+ * looks like. A surface colour is not a material, and a gap in a wall is not an opening.
+ */
+export const BIM_DATA_RULE = `IMPORTANT BIM data rule (engineers price and draw from this model, so the data matters as much as the shapes; the user-specification priority rule still wins):
+1. Every wall, slab, column, beam, footing, roof, stair, covering, member, door and window has a real IfcMaterial associated (ifcopenshell.api material.add_material and material.assign_material, one call for many elements), named plainly, for example "Reinforced concrete C25/30", "Sandcrete block", "Clay brick", "Structural steel S275", "Softwood timber", "Gypsum partition", "Glass", "Hardwood door". A surface style alone does not count.
+2. Each door and window sits in a real opening: an IfcOpeningElement that voids the wall (IfcRelVoidsElement) and is filled by the door or window (IfcRelFillsElement). Set the door's OperationType, for example SINGLE_SWING_LEFT or DOUBLE_DOOR_SINGLE_SWING.
+3. Every room is an IfcSpace with extruded geometry at its real position inside the walls, Name set to the room number, LongName to the room name, aggregated to its storey.
+4. Name elements for what they are, and keep one element per real thing where you can.`;

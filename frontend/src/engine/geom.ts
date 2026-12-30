@@ -122,6 +122,74 @@ export function meshStats(mesh: MeshData): MeshStats {
   return { bbox, volume: Math.abs(vol), surface };
 }
 
+/**
+ * Size along the mesh's principal axes, longest direction first. An axis-aligned box cannot
+ * give the length or section of a rafter or a sloping handrail; this can.
+ */
+export function principalSize(mesh: MeshData): [number, number, number] {
+  const p = mesh.pos;
+  const n = p.length / 3;
+  if (!n) return [0, 0, 0];
+  const c = [0, 0, 0];
+  for (let i = 0; i < p.length; i += 3) for (let k = 0; k < 3; k++) c[k] += p[i + k] / n;
+  const a = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  for (let i = 0; i < p.length; i += 3) {
+    for (let r = 0; r < 3; r++) for (let k = 0; k < 3; k++) a[r][k] += (p[i + r] - c[r]) * (p[i + k] - c[k]);
+  }
+  // Jacobi rotations until the matrix is diagonal; the rotations are the axes
+  const v = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  for (let sweep = 0; sweep < 12; sweep++) {
+    for (const [i, j] of [[0, 1], [0, 2], [1, 2]]) {
+      if (Math.abs(a[i][j]) < 1e-12) continue;
+      const t = 0.5 * Math.atan2(2 * a[i][j], a[i][i] - a[j][j]);
+      const cos = Math.cos(t), sin = Math.sin(t);
+      for (let k = 0; k < 3; k++) {
+        const x = a[k][i], y = a[k][j];
+        a[k][i] = cos * x + sin * y;
+        a[k][j] = -sin * x + cos * y;
+      }
+      for (let k = 0; k < 3; k++) {
+        const x = a[i][k], y = a[j][k];
+        a[i][k] = cos * x + sin * y;
+        a[j][k] = -sin * x + cos * y;
+        const vx = v[k][i], vy = v[k][j];
+        v[k][i] = cos * vx + sin * vy;
+        v[k][j] = -sin * vx + cos * vy;
+      }
+    }
+  }
+  const sizes = [0, 1, 2].map((axis) => {
+    let lo = Infinity, hi = -Infinity;
+    for (let i = 0; i < p.length; i += 3) {
+      const d = p[i] * v[0][axis] + p[i + 1] * v[1][axis] + p[i + 2] * v[2][axis];
+      lo = Math.min(lo, d);
+      hi = Math.max(hi, d);
+    }
+    return { spread: a[axis][axis], size: hi - lo };
+  });
+  sizes.sort((x, y) => y.spread - x.spread);
+  return [sizes[0].size, sizes[1].size, sizes[2].size];
+}
+
+/** Area of the faces that look up (or down, for a mesh wound the other way). */
+export function topArea(mesh: MeshData): number {
+  const p = mesh.pos;
+  const ix = mesh.idx;
+  let up = 0;
+  let down = 0;
+  for (let t = 0; t < ix.length; t += 3) {
+    const a = ix[t] * 3, b = ix[t + 1] * 3, c = ix[t + 2] * 3;
+    const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
+    const vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2];
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz);
+    if (len < 1e-12 || Math.abs(nz) / len < 0.3) continue;
+    if (nz > 0) up += len / 2;
+    else down += len / 2;
+  }
+  return Math.max(up, down);
+}
+
 /** Bounding box of the mesh expressed in a placement's local axes (placement = local to world). */
 export function localBox(mesh: MeshData, placement: M4): Box6 {
   const inv = invertRigid(placement);

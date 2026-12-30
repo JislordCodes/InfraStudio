@@ -1,45 +1,27 @@
 /**
- * Quantity schedule and indicative cost, computed from the measured elements. Every number
- * comes from the model's own geometry, so editing an element changes the schedule at once.
+ * Quantities by element type and by level, computed from the measured elements. Every number
+ * comes from the model's own geometry, so editing an element changes them at once.
+ * Priced work items are in boq.ts.
  */
 import type { ElementRecord, ModelTable } from './types.ts';
 
 export type Unit = 'm3' | 'm2' | 'm' | 'each';
 
-export interface Rate {
-  /** how the class is measured and priced */
-  unit: Unit;
-  /** currency units per `unit` */
-  rate: number;
-}
-
-export type RateCard = Record<string, Rate>;
-
-/**
- * Indicative mid-range building rates in US dollars. They exist so the schedule shows a cost
- * that moves when the model moves. They are not a quotation. The panel lets the user edit them.
- */
-export const DEFAULT_RATES: RateCard = {
-  IfcWall: { unit: 'm2', rate: 85 },
-  IfcCurtainWall: { unit: 'm2', rate: 780 },
-  IfcSlab: { unit: 'm3', rate: 650 },
-  IfcRoof: { unit: 'm2', rate: 130 },
-  IfcColumn: { unit: 'm3', rate: 1100 },
-  IfcBeam: { unit: 'm3', rate: 1000 },
-  IfcFooting: { unit: 'm3', rate: 450 },
-  IfcMember: { unit: 'm3', rate: 900 },
-  IfcPlate: { unit: 'm2', rate: 95 },
-  IfcCovering: { unit: 'm2', rate: 45 },
-  IfcDoor: { unit: 'each', rate: 650 },
-  IfcWindow: { unit: 'm2', rate: 420 },
-  IfcStair: { unit: 'each', rate: 4500 },
-  IfcRailing: { unit: 'm', rate: 210 },
-  IfcFurniture: { unit: 'each', rate: 400 },
-  IfcShadingDevice: { unit: 'each', rate: 300 },
-  IfcBuildingElementProxy: { unit: 'each', rate: 150 },
+/** how each class is usually measured */
+const MEASURE: Record<string, Unit> = {
+  IfcWall: 'm2',
+  IfcCurtainWall: 'm2',
+  IfcSlab: 'm3',
+  IfcRoof: 'm2',
+  IfcColumn: 'm3',
+  IfcBeam: 'm3',
+  IfcFooting: 'm3',
+  IfcMember: 'm3',
+  IfcPlate: 'm2',
+  IfcCovering: 'm2',
+  IfcWindow: 'm2',
+  IfcRailing: 'm',
 };
-
-export const CURRENCY = 'USD';
 
 /** "IFCWALL" or "IfcWall" as a short readable name, for places that get the class from the viewer. */
 export function niceClass(cls: string): string {
@@ -60,7 +42,7 @@ export function humanClass(cls: string, plural = true): string {
   return `${lower}s`;
 }
 
-/** Quantity of one element in the unit its class is priced in. */
+/** Quantity of one element in the unit its class is measured in. */
 export function quantityOf(rec: ElementRecord, unit: Unit): number {
   switch (unit) {
     case 'm3':
@@ -82,20 +64,18 @@ export interface ScheduleRow {
   quantity: number;
   volume: number;
   area: number;
-  cost: number;
   ids: number[];
 }
 
 export interface StoreyRow {
   storey: string;
   count: number;
-  cost: number;
+  ids: number[];
 }
 
 export interface Schedule {
   rows: ScheduleRow[];
   storeys: StoreyRow[];
-  totalCost: number;
   totalElements: number;
   /** Sum of slab plan area, a stand-in for gross floor area. */
   floorArea: number;
@@ -104,36 +84,30 @@ export interface Schedule {
 
 const FLOOR_SLAB_MAX_THICKNESS = 1.2;
 
-export function buildSchedule(table: ModelTable, rates: RateCard = DEFAULT_RATES): Schedule {
+export function buildSchedule(table: ModelTable): Schedule {
   const byClass = new Map<string, ScheduleRow>();
   const byStorey = new Map<string, StoreyRow>();
-  let totalCost = 0;
   let floorArea = 0;
   let totalVolume = 0;
 
   for (const rec of table.elements) {
-    const rate = rates[rec.cls];
-    const unit: Unit = rate?.unit ?? 'each';
-    const qty = quantityOf(rec, unit);
-    const cost = rate ? qty * rate.rate : 0;
+    const unit: Unit = MEASURE[rec.cls] ?? 'each';
     let row = byClass.get(rec.cls);
     if (!row) {
-      row = { cls: rec.cls, label: humanClass(rec.cls), count: 0, unit, quantity: 0, volume: 0, area: 0, cost: 0, ids: [] };
+      row = { cls: rec.cls, label: humanClass(rec.cls), count: 0, unit, quantity: 0, volume: 0, area: 0, ids: [] };
       byClass.set(rec.cls, row);
     }
     row.count += 1;
-    row.quantity += qty;
+    row.quantity += quantityOf(rec, unit);
     row.volume += rec.volume;
     row.area += rec.area;
-    row.cost += cost;
     row.ids.push(rec.id);
-    totalCost += cost;
     totalVolume += rec.volume;
 
     const sName = rec.storey ?? 'No level';
-    const s = byStorey.get(sName) ?? { storey: sName, count: 0, cost: 0 };
+    const s = byStorey.get(sName) ?? { storey: sName, count: 0, ids: [] };
     s.count += 1;
-    s.cost += cost;
+    s.ids.push(rec.id);
     byStorey.set(sName, s);
 
     if (rec.cls === 'IfcSlab' && rec.size.height <= FLOOR_SLAB_MAX_THICKNESS) floorArea += rec.area;
@@ -141,9 +115,8 @@ export function buildSchedule(table: ModelTable, rates: RateCard = DEFAULT_RATES
 
   const order = new Map(table.storeys.map((s, i) => [s.name, i]));
   return {
-    rows: [...byClass.values()].sort((a, b) => b.cost - a.cost || b.count - a.count),
+    rows: [...byClass.values()].sort((a, b) => b.count - a.count),
     storeys: [...byStorey.values()].sort((a, b) => (order.get(a.storey) ?? 99) - (order.get(b.storey) ?? 99)),
-    totalCost,
     totalElements: table.elements.length,
     floorArea,
     totalVolume,
@@ -162,10 +135,4 @@ export function formatQuantity(q: number, unit: Unit): string {
     case 'each':
       return `${Math.round(q)}`;
   }
-}
-
-export function formatMoney(n: number): string {
-  if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 10_000) return `$${Math.round(n / 1000)}k`;
-  return `$${Math.round(n).toLocaleString('en-US')}`;
 }

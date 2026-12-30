@@ -2,10 +2,12 @@
 // so the assistant can answer from the real model instead of guessing.
 
 import type { ModelTable } from './types';
-import { CURRENCY, formatMoney, formatQuantity, type Schedule } from './schedule';
+import { formatQuantity, type Schedule } from './schedule';
+import { billTotals, formatMoney, round2, type Bill, type BillSettings } from './boq';
 import type { RuleReport } from './rules';
 
 const MAX_CLASSES = 18;
+const MAX_BILL_ITEMS = 40;
 
 const n1 = (v: number) => (Math.round(v * 10) / 10).toString();
 
@@ -96,6 +98,7 @@ export function summarizeModel(
   schedule: Schedule,
   rules?: RuleReport | null,
   overlapCount = 0,
+  cost?: { bill: Bill; settings: BillSettings },
 ): string {
   const lines: string[] = [];
   lines.push(`Project: ${table.project || 'untitled'}`);
@@ -121,9 +124,9 @@ export function summarizeModel(
   if (schedule.floorArea > 0) lines.push(`Floor slab area: ${Math.round(schedule.floorArea)} m2`);
   lines.push(`Total volume of all elements: ${Math.round(schedule.totalVolume)} m3`);
 
-  lines.push('Elements by class (count, quantity, estimated cost):');
+  lines.push('Elements by class (count, quantity):');
   for (const row of schedule.rows.slice(0, MAX_CLASSES)) {
-    lines.push(`- ${row.label}: ${row.count}, ${formatQuantity(row.quantity, row.unit)}, ${formatMoney(row.cost)}`);
+    lines.push(`- ${row.label}: ${row.count}, ${formatQuantity(row.quantity, row.unit)}`);
   }
   if (schedule.rows.length > MAX_CLASSES) lines.push(`- and ${schedule.rows.length - MAX_CLASSES} more classes`);
 
@@ -131,11 +134,17 @@ export function summarizeModel(
     lines.push('Elements by storey: ' + schedule.storeys.map((s) => `${s.storey} ${s.count}`).join(', '));
   }
 
-  lines.push(
-    `Estimated construction cost from the Quantities and cost panel: ${formatMoney(schedule.totalCost)} ${CURRENCY}` +
-      (schedule.floorArea > 0 ? `, about ${formatMoney(schedule.totalCost / schedule.floorArea)} per m2 of floor slab` : '') +
-      '. This uses indicative unit rates per element, so it is a rough order of magnitude, not a quote.',
-  );
+  if (cost) {
+    lines.push('Bill of quantities, NRM2 work sections (ref, description, quantity):');
+    for (const i of cost.bill.items.slice(0, MAX_BILL_ITEMS)) lines.push(`- ${i.ref} ${i.description}: ${round2(i.quantity)} ${i.unit}`);
+    if (cost.bill.items.length > MAX_BILL_ITEMS) lines.push(`- and ${cost.bill.items.length - MAX_BILL_ITEMS} more items`);
+    const t = billTotals(cost.bill, cost.settings);
+    lines.push(
+      t.priced
+        ? `Cost at the user's own rates: ${formatMoney(t.total, cost.settings.currency)}, with ${t.priced} of ${cost.bill.items.length} items priced${t.unpriced ? ', so it is incomplete' : ''}.`
+        : 'No rates have been entered, so there is no cost figure. Do not invent one. The user types or imports rates in the Bill of quantities panel.',
+    );
+  }
 
   // IFC level facts: exact entity names, materials and property sets.
   const ifcClasses = new Map<string, number>();

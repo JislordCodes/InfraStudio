@@ -68,7 +68,7 @@ export function AskPanel({ studio }: { studio: Studio }) {
         setNote('I could not understand that question.');
         return;
       }
-      const result = runQuery(table, query, studio.rates);
+      const result = runQuery(table, query, studio.cost);
       setAnswer({ ...result, question });
       if (result.ids.length) void studio.show(result.ids, '#3b82f6');
       else void studio.show([], '#3b82f6', false);

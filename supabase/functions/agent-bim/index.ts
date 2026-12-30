@@ -4,7 +4,7 @@ import { handleReviewer } from "../agent-reviewer/index.ts";
 import { startOpenHandsBuild, pollOpenHandsBuild } from "../_shared/openhands_agent.ts";
 import { startAntigravityBuild, pollAntigravityBuild, refImagePath, type ReferenceImage } from "../_shared/antigravity_agent.ts";
 import { CLASH_CHECK_PYTHON, type ClashReport } from "../_shared/clash_check.ts";
-import { SPEC_PRIORITY_RULE, NO_RENDER_RULE } from "../_shared/spec_priority.ts";
+import { SPEC_PRIORITY_RULE, NO_RENDER_RULE, BIM_DATA_RULE } from "../_shared/spec_priority.ts";
 import { jevSafe } from "../_shared/jev_client.ts";
 import { getIpHash } from "../_shared/trial_gate.ts";
 import { runClarify } from "../_shared/clarify.ts";
@@ -953,6 +953,8 @@ IMPORTANT quality bar: every element you build must have a real, appropriate mat
 IMPORTANT complexity bar (applies to every build regardless of how the request was phrased, but always SUBORDINATE to the user-specification priority rule at the top - it never justifies changing or adding anything the user specified): the final model must be genuinely complex and sophisticated - target at least 1,000+ real elements and an exported IFC file size in the multiple-megabyte range. Achieve this honestly, through real architectural/structural detail (individual structural members, window/door openings with frames, railings, stairs, roof detail, facade articulation, secondary structure) - never by padding with meaningless duplicate or degenerate geometry. If a request is small or vague, that is exactly when you should be adding the MOST design detail yourself, not less.
 
 IMPORTANT design-accuracy rule: you have no memory of this project and no prior context beyond this message - do not default to a generic or approximate shape just because a request is short. Before building, identify the REAL engineering/architectural form of whatever is being asked for, and commit to specific, correct structural details before writing any geometry code. If a brief names a specific structure type, treat getting that type's real form right as more important than speed - do not substitute a different (even superficially similar) real-world structure type than the one named.
+
+${BIM_DATA_RULE}
 
 IMPORTANT execution constraint: if you use execute_ifc_code_tool, each call has a hard 60-second server-side execution timeout - split large builds into multiple calls (e.g. one per structural section/chunk of a few hundred elements) rather than one giant call. When assigning elements to the building storey, do NOT call spatial.assign_container once per element (this is O(n^2) and will time out as element count grows) - collect all new elements created within a single call into a list and call spatial.assign_container ONCE with the full list at the end of that call.
 

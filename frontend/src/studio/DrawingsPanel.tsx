@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FileDown, X } from 'lucide-react';
+import { strToU8, zipSync } from 'fflate';
 import type { Studio } from './useStudio';
 import { Section, Spinner } from './ui';
 import { btnGhost, btnPrimary } from './styles';
-import { layoutSheet, planLevels, sheetsToPdf, sheetToSvg, type Sheet } from '../engine/drawings';
+import { makeSheets, sheetsToPdf, sheetToDxf, sheetToSvg, type Paper, type Sheet } from '../engine/drawings';
 import { downloadBlob } from '../lib/review';
 
 interface Made {
@@ -12,68 +13,46 @@ interface Made {
   url: string;
 }
 
+const safe = (s: string) => s.replace(/[^\w-]+/g, '_');
+
 export function DrawingsPanel({ studio }: { studio: Studio }) {
   const [made, setMade] = useState<Made[]>([]);
   const [progress, setProgress] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [big, setBig] = useState<Made | null>(null);
+  const [paper, setPaper] = useState<Paper>('A1');
   const urls = useRef<string[]>([]);
   const forModel = useRef<unknown>(null);
 
+  const clear = () => {
+    for (const u of urls.current) URL.revokeObjectURL(u);
+    urls.current = [];
+    setMade([]);
+  };
+
   // Drawings describe one version of the model. A change makes them out of date.
   useEffect(() => {
-    if (forModel.current && forModel.current !== studio.table) {
-      for (const u of urls.current) URL.revokeObjectURL(u);
-      urls.current = [];
-      setMade([]);
-    }
-  }, [studio.table]);
+    if (forModel.current && forModel.current !== studio.table) clear();
+  }, [studio.table]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => urls.current.forEach((u) => URL.revokeObjectURL(u)), []);
 
   const table = studio.table;
   if (!table || !studio.engine) return <Spinner label="Reading the model…" />;
   const engine = studio.engine;
+  const name = safe(table.project || 'drawings');
 
-  const generate = async () => {
+  const generate = async (size: Paper = paper) => {
     setError(null);
-    setMade([]);
-    for (const u of urls.current) URL.revokeObjectURL(u);
-    urls.current = [];
-    const out: Made[] = [];
+    clear();
     try {
-      const project = table.project || 'Untitled project';
-      const levels = planLevels(table, 6);
-      let n = 1;
-      for (const lv of levels) {
-        setProgress(`Cutting the plan for ${lv.names[0]}…`);
-        const cut = await engine.slice(studio.engineKey, { kind: 'plan', z: lv.elevation + 1.2 });
-        const sheet = layoutSheet({
-          segments: cut.segments, kind: 'plan', project, number: `A-${100 + n}`,
-          title: `${lv.names.join(' / ')} plan`,
-        });
+      setProgress('Drawing plans, elevations and sections…');
+      const model = await engine.drawings(studio.engineKey);
+      const out = makeSheets(model, undefined, size).map((sheet) => {
         const url = URL.createObjectURL(new Blob([sheetToSvg(sheet)], { type: 'image/svg+xml' }));
         urls.current.push(url);
-        out.push({ sheet, url });
-        n++;
-      }
-      if (table.bbox) {
-        const b = table.bbox;
-        const marks = table.storeys.map((s) => ({ name: s.name, elevation: s.elevation }));
-        const cuts: { plane: { kind: 'sectionY'; y: number } | { kind: 'sectionX'; x: number }; title: string }[] = [
-          { plane: { kind: 'sectionY', y: (b[1] + b[4]) / 2 }, title: 'Long section' },
-          { plane: { kind: 'sectionX', x: (b[0] + b[3]) / 2 }, title: 'Cross section' },
-        ];
-        let m = 1;
-        for (const c of cuts) {
-          setProgress(`Cutting the ${c.title.toLowerCase()}…`);
-          const cut = await engine.slice(studio.engineKey, c.plane);
-          const sheet = layoutSheet({ segments: cut.segments, kind: 'section', project, number: `A-${200 + m}`, title: c.title, levels: marks });
-          const url = URL.createObjectURL(new Blob([sheetToSvg(sheet)], { type: 'image/svg+xml' }));
-          urls.current.push(url);
-          out.push({ sheet, url });
-          m++;
-        }
-      }
+        return { sheet, url };
+      });
+      if (!out.length) setError('There is nothing in this model to draw.');
       forModel.current = table;
       setMade(out);
     } catch (e) {
@@ -87,7 +66,7 @@ export function DrawingsPanel({ studio }: { studio: Studio }) {
     setProgress('Building the PDF…');
     try {
       const blob = await sheetsToPdf(made.map((m) => m.sheet));
-      downloadBlob(blob, `${(table.project || 'drawings').replace(/[^\w-]+/g, '_')}-drawings.pdf`, 'application/pdf');
+      downloadBlob(blob, `${name}-drawings.pdf`, 'application/pdf');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not build the PDF.');
     } finally {
@@ -95,16 +74,43 @@ export function DrawingsPanel({ studio }: { studio: Studio }) {
     }
   };
 
+  const dxf = () => {
+    const files: Record<string, Uint8Array> = {};
+    for (const { sheet } of made) {
+      if (sheet.cad) files[`${sheet.number}_${safe(sheet.title)}.dxf`] = strToU8(sheetToDxf(sheet));
+    }
+    downloadBlob(new Blob([zipSync(files) as BlobPart]), `${name}-dxf.zip`, 'application/zip');
+  };
+
   return (
     <div>
       <Section title="Drawings from this model">
         <p className="text-sm text-white/70 leading-relaxed mb-3">
-          Plans for each level and two sections, cut from the model as it is now, with scale, dimensions, north arrow and title block on A3 sheets.
+          Sheets to drafting conventions: floor plans with grid, dimensions, room names, door swings and tags, four elevations, two sections, and door and window schedules. DXF opens in AutoCAD and other CAD programs.
         </p>
-        <div className="flex gap-2">
+        <label className="flex items-center gap-2 text-xs text-white/60 mb-2">
+          Paper
+          <select
+            className="rounded-md bg-neutral-800 border border-white/10 px-2 py-1 text-white outline-none"
+            value={paper}
+            disabled={!!progress}
+            onChange={(e) => {
+              const size = e.target.value as Paper;
+              setPaper(size);
+              if (made.length) void generate(size);
+            }}
+          >
+            <option value="A1">A1, for 1:50 and 1:100</option>
+            <option value="A3">A3, for desk printing</option>
+          </select>
+        </label>
+        <div className="flex flex-wrap gap-2">
           <button className={btnPrimary} disabled={!!progress} onClick={() => void generate()}>{made.length ? 'Make them again' : 'Make drawings'}</button>
           <button className={btnGhost} disabled={!made.length || !!progress} onClick={() => void pdf()}>
             <FileDown size={13} className="inline mr-1" />PDF
+          </button>
+          <button className={btnGhost} disabled={!made.length || !!progress} onClick={dxf}>
+            <FileDown size={13} className="inline mr-1" />DXF
           </button>
         </div>
         {studio.edited && made.length === 0 && <p className="text-[11px] text-white/40 mt-2">These will include your edits.</p>}
@@ -131,7 +137,7 @@ export function DrawingsPanel({ studio }: { studio: Studio }) {
       {big && createPortal(
         <div className="fixed inset-0 z-[20000] bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center p-4" onClick={() => setBig(null)}>
           <div className="w-full max-w-[1400px] flex justify-between items-center text-white mb-2" onClick={(e) => e.stopPropagation()}>
-            <div className="text-sm font-medium">{big.sheet.number} · {big.sheet.title} · {big.sheet.scale}</div>
+            <div className="text-sm font-medium">{big.sheet.number} · {big.sheet.title}{big.sheet.scale && ` · ${big.sheet.scale}`}</div>
             <button className="p-2 rounded-lg bg-white/10 hover:bg-white/20" onClick={() => setBig(null)}><X size={16} /></button>
           </div>
           <img src={big.url} alt={big.sheet.title} className="max-h-[88vh] max-w-full bg-white rounded-md shadow-2xl" onClick={(e) => e.stopPropagation()} />

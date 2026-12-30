@@ -1,3 +1,4 @@
+import { BIM_DATA_RULE } from "./spec_priority.ts";
 /**
  * Staged design workflow + in-place editing briefs.
  *
@@ -104,6 +105,7 @@ IMPORTANT edit rules (non-negotiable):
 - execute_ifc_code_tool has a hard 60-second timeout per call: split big changes into several calls, and assign new elements to a storey with ONE spatial.assign_container call per batch, not one per element.
 - NEVER call capture_blender_3dviewport_screenshot and NEVER render or screenshot anything (no bpy.ops.render, no viewport capture, no GUI operations). The headless Blender backend crashes, restarts with an EMPTY project, and the whole loaded model is lost. Inspect and verify only with get_scene_info, get_ifc_scene_overview and execute_ifc_code_tool measurements.
 - If something goes wrong and the model is no longer loaded, do not export a blank or rebuilt model. Say so plainly in your final message and stop.
+- Elements you add carry a real IfcMaterial, not just a colour; new doors and windows cut a real IfcOpeningElement and fill it; new rooms get an IfcSpace with geometry and a LongName.
 - A modest, correct change is the right answer to a modest request. Do not add unrelated geometry or inflate the element count.
 - Before exporting, call get_scene_info again and verify (a) the requested change is actually present and measurable in the model and (b) the elements you were not asked to touch are still there (the element count should only change by what the request implies).${stageBlock}${projectBlock}
 The change requested:
@@ -125,6 +127,8 @@ IMPORTANT tool-usage rule: you have direct MCP tool-calling access (create_wall,
 IMPORTANT architect rule: if the brief is vague, do not ask for clarification (you cannot) - decide complete, coherent, real-world-plausible specs yourself for everything the client did not specify, and commit to them.
 
 ${stageInstruction("massing")}
+
+${BIM_DATA_RULE}
 
 First, call initialize_project to reset the MCP scene to a fresh IFC4 state. Then build the following:
 

@@ -7,7 +7,9 @@ import { buildSchedule } from '../src/engine/schedule.ts';
 import { runRules, DEFAULT_LIMITS } from '../src/engine/rules.ts';
 import { parseQuestion, runQuery, validateQuery } from '../src/engine/query.ts';
 import { findOverlaps } from '../src/engine/overlaps.ts';
-import { layoutSheet, planLevels, sheetToSvg } from '../src/engine/drawings.ts';
+import { makeSheets, sheetToDxf, sheetToSvg } from '../src/engine/drawings.ts';
+import { assemblyOf, billToCsv, billTotals, buildBill, DEFAULT_SETTINGS, ratesFromCsv } from '../src/engine/boq.ts';
+import { billToXlsx } from '../src/engine/xlsx.ts';
 import type { ModelTable } from '../src/engine/types.ts';
 
 const FIXTURE = path.resolve(__dirname, 'fixtures/office.ifc');
@@ -97,19 +99,78 @@ describe('engine: editing', () => {
   });
 });
 
-describe('schedule', () => {
-  it('follows the geometry: a taller wall changes the quantities and cost', () => {
+describe('bill of quantities', () => {
+  it('follows the geometry: a taller wall changes the quantity and the cost', () => {
     const { eng, table } = load();
-    const before = buildSchedule(table);
+    const bill = buildBill(table);
+    const rates = Object.fromEntries(bill.items.map((i) => [i.key, 100]));
+    const before = billTotals(bill, { ...DEFAULT_SETTINGS, rates });
     const wall = table.elements.find((e) => e.cls === 'IfcWall')!;
     const res = eng.apply({ kind: 'resizeBy', id: wall.id, dim: 'height', size: wall.size.height * 2, anchor: 'base' });
-    const after = buildSchedule(res.table);
-    const rowB = before.rows.find((r) => r.cls === 'IfcWall')!;
-    const rowA = after.rows.find((r) => r.cls === 'IfcWall')!;
-    expect(rowA.count).toBe(rowB.count);
-    expect(rowA.area).toBeGreaterThan(rowB.area);
-    expect(after.totalCost).toBeGreaterThan(before.totalCost);
-    expect(before.totalElements).toBe(138);
+    const after = billTotals(buildBill(res.table), { ...DEFAULT_SETTINGS, rates });
+    expect(after.measured).toBeGreaterThan(before.measured);
+    expect(buildSchedule(table).totalElements).toBe(138);
+  });
+
+  it('measures in work sections, counts every door and window, and starts unpriced', () => {
+    const { table } = load();
+    const bill = buildBill(table);
+    const numbers = bill.sections.map((s) => s.number);
+    expect(numbers).toEqual([...numbers].sort((a, b) => a - b));
+    expect(bill.sections.find((s) => s.number === 24)!.items.every((i) => i.unit === 'nr' && /^Door type D\d\d;/.test(i.description))).toBe(true);
+    const counted = (n: number) => bill.items.filter((i) => i.section === n).reduce((a, i) => a + i.quantity, 0);
+    expect(counted(24)).toBe(table.elements.filter((e) => e.cls === 'IfcDoor').length);
+    expect(counted(23)).toBe(table.elements.filter((e) => e.cls === 'IfcWindow').length);
+    const t = billTotals(bill, DEFAULT_SETTINGS);
+    expect(t.total).toBe(0);
+    expect(t.unpriced).toBe(bill.items.length);
+  });
+
+  it('adds the summary percentages in order', () => {
+    const { table } = load();
+    const bill = buildBill(table);
+    const item = bill.items[0];
+    const t = billTotals(bill, { ...DEFAULT_SETTINGS, rates: { [item.key]: 1000 }, prelims: 10, ohp: 10, contingency: 5, vat: 7.5 });
+    expect(t.total).toBeCloseTo(t.measured * 1.1 * 1.1 * 1.05 * 1.075, 4);
+  });
+
+  it('gives concrete its formwork and a reinforcement allowance', () => {
+    const { table } = load();
+    const column = { ...table.elements[0], id: 1, cls: 'IfcColumn', name: 'GF_RC_Column_A1', materials: [], volume: 0.27, size: { length: 0.3, thickness: 0.3, height: 3 } };
+    const bill = buildBill({ ...table, elements: [column] });
+    const byUnit = Object.fromEntries(bill.items.map((i) => [i.unit, i]));
+    expect(byUnit.m3.quantity).toBeCloseTo(0.27, 3);
+    expect(byUnit.m2.quantity).toBeCloseTo(3.6, 3);
+    expect(byUnit.t.quantity).toBeCloseTo((0.27 * 180) / 1000, 4);
+    expect(byUnit.t.allowance).toBe(true);
+    expect(byUnit.m3.basis).toBe('name');
+  });
+
+  it('counts a chair made of parts as one chair', () => {
+    const { table } = load();
+    const parts = ['Seat', 'Leg1', 'Leg2', 'Back'].map((p, i) => ({ ...table.elements[0], id: i + 1, cls: 'IfcFurnishingElement', name: `GF_C1_PatChair_1_${p}` }));
+    const bill = buildBill({ ...table, elements: parts });
+    expect(bill.items.length).toBe(1);
+    expect(bill.items[0].quantity).toBe(1);
+    expect(bill.items[0].description).toBe('Pat Chair');
+    expect(assemblyOf('GF_CR2_ExamCouch_Mattress').instance).toBe('GF_CR2_ExamCouch');
+  });
+
+  it('takes rates back from its own CSV and writes a workbook with formulas', async () => {
+    const { table } = load();
+    const bill = buildBill(table);
+    const rates = { [bill.items[0].key]: 1250.5, [bill.items[1].key]: 90 };
+    const csv = billToCsv(bill, { ...DEFAULT_SETTINGS, rates });
+    const back = ratesFromCsv(csv, bill);
+    expect(back.rates).toEqual(rates);
+    expect(ratesFromCsv('a,b\n1,2', bill).error).toBeTruthy();
+
+    const { unzipSync, strFromU8 } = await import('fflate');
+    const zip = unzipSync(billToXlsx(bill, { ...DEFAULT_SETTINGS, rates, vat: 7.5 }, 'Test & <Office>'));
+    const sheet = strFromU8(zip['xl/worksheets/sheet2.xml']);
+    expect(sheet).toContain('<f>ROUND(D6*E6,2)</f>');
+    expect(sheet).toMatch(/<f>SUM\(F6:F\d+\)<\/f>/);
+    expect(strFromU8(zip['xl/worksheets/sheet1.xml'])).toContain('Test &amp; &lt;Office&gt;');
   });
 });
 
@@ -145,6 +206,11 @@ describe('ask the model', () => {
     const q3 = parseQuestion('how many windows on Level 0', table)!;
     expect(runQuery(table, q3).ids.length).toBe(13);
 
+    const q5 = parseQuestion('total cost of walls', table)!;
+    expect(runQuery(table, q5).text).toContain('no cost yet');
+    const wallIds = table.elements.filter((e) => e.cls === 'IfcWall').map((e) => e.id);
+    expect(runQuery(table, q5, { byElement: new Map(wallIds.map((id) => [id, 10])), currency: 'NGN' }).text).toContain('NGN 720');
+
     const q4 = parseQuestion('which levels have no fire doors', table)!;
     expect(q4.show).toBe('group');
     const a4 = runQuery(table, q4);
@@ -165,17 +231,33 @@ describe('overlaps and drawings', () => {
     expect(Array.isArray(findOverlaps(table.elements))).toBe(true);
   });
 
-  it('cuts a plan and lays it out on an A3 sheet', () => {
-    const { eng, table } = load();
-    const lv = planLevels(table)[0];
-    const cut = eng.slice({ kind: 'plan', z: lv.elevation + 1.2 });
-    expect(cut.segments.length).toBeGreaterThan(50);
-    const sheet = layoutSheet({ segments: cut.segments, kind: 'plan', title: 'Level 0 plan', project: table.project, number: 'A-101' });
-    expect(sheet.scale).toMatch(/^1:\d+$/);
-    expect(sheet.items.length).toBeGreaterThan(100);
-    const svg = sheetToSvg(sheet);
+  it('draws a sheet set with rooms, tags, dimensions and schedules', () => {
+    const { eng } = load();
+    const model = eng.drawingModel();
+    expect(model.plans.length).toBeGreaterThan(0);
+    const plan = model.plans[0];
+    expect(plan.doors.length).toBeGreaterThan(0);
+    expect(plan.windows.length).toBeGreaterThan(0);
+    expect(plan.rooms.length).toBeGreaterThan(1);
+    expect(model.sections.length).toBe(2);
+    expect(model.elevations.map((e) => e.seen.length > 10)).toEqual([true, true, true, true]);
+
+    const sheets = makeSheets(model, '2026-12-30');
+    expect(sheets.map((s) => s.number)).toEqual(expect.arrayContaining(['A-101', 'A-201', 'A-202', 'A-301', 'A-302', 'A-601']));
+    const a101 = sheets[0];
+    expect(a101.scale).toMatch(/^1:\d+$/);
+    const svg = sheetToSvg(a101);
     expect(svg.startsWith('<svg')).toBe(true);
-    expect(svg).toContain('Level 0 plan');
+    expect(svg).not.toContain('NaN');
+    expect(svg).toContain(plan.doors[0].tag);
+    for (const s of sheets) expect(sheetToSvg(s)).not.toContain('NaN');
+
+    const dxf = sheetToDxf(a101);
+    expect(dxf).toContain('AC1009');
+    expect(dxf).toContain('A-WALL');
+    expect(dxf).toContain('A-DOOR');
+    expect(dxf).not.toContain('NaN');
+    expect(dxf.trimEnd().endsWith('EOF')).toBe(true);
   });
 
   it('cuts a section through the model', () => {
@@ -189,11 +271,8 @@ describe('overlaps and drawings', () => {
 describe('pdf and bcf output', () => {
   it('writes a real PDF from the sheets', async () => {
     const { sheetsToPdf } = await import('../src/engine/drawings.ts');
-    const { eng, table } = load();
-    const lv = planLevels(table)[0];
-    const cut = eng.slice({ kind: 'plan', z: lv.elevation + 1.2 });
-    const sheet = layoutSheet({ segments: cut.segments, kind: 'plan', title: 'Level 0 plan', project: table.project, number: 'A-101' });
-    const blob = await sheetsToPdf([sheet, sheet]);
+    const { eng } = load();
+    const blob = await sheetsToPdf(makeSheets(eng.drawingModel()));
     const head = new TextDecoder().decode(new Uint8Array(await blob.arrayBuffer()).slice(0, 5));
     expect(head).toBe('%PDF-');
     expect(blob.size).toBeGreaterThan(5000);
@@ -225,10 +304,11 @@ describe('summarizeModel', () => {
     const { buildSchedule } = await import('../src/engine/schedule.ts');
     const { runRules } = await import('../src/engine/rules.ts');
     const { eng, table } = load();
-    const text = summarizeModel(table, buildSchedule(table), runRules(table), 0);
+    const text = summarizeModel(table, buildSchedule(table), runRules(table), 0, { bill: buildBill(table), settings: DEFAULT_SETTINGS });
     expect(text).toContain('IFC entity types');
     expect(text).toContain('IfcWall');
-    expect(text).toContain('Estimated construction cost');
+    expect(text).toContain('Bill of quantities');
+    expect(text).toContain('Do not invent one');
     expect(text).toContain('Plan view from above');
     expect(text).toContain('Side view');
     if (process.env.SHOW_SUMMARY) fs.writeFileSync(process.env.SHOW_SUMMARY, text);

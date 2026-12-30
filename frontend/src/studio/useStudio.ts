@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { IfcViewerHandle, PickedElement } from '../components/IfcViewer';
 import { EngineClient } from '../engine/client';
-import { buildSchedule, DEFAULT_RATES, type RateCard, type Schedule } from '../engine/schedule';
+import { buildSchedule, type Schedule } from '../engine/schedule';
+import { billTotals, buildBill, costByElement, DEFAULT_SETTINGS, type Bill, type BillSettings, type BillTotals } from '../engine/boq';
+import type { CostBasis } from '../engine/query';
 import { findOverlaps, type Overlap } from '../engine/overlaps';
 import { runRules, type RuleReport } from '../engine/rules';
 import type { EditInfo, EditOp, ElementRecord, ModelTable } from '../engine/types';
 import { supabase } from '../lib/supabase';
 
 const KEY = 'main';
-const RATES_KEY = 'infrastudio_rates_v1';
+const BOQ_KEY = 'infrastudio_boq_v1';
 const MAX_UNDO = 12;
 
 export interface LoadedModel {
@@ -27,14 +29,17 @@ export interface AdoptRequest {
   fileSize?: number;
 }
 
-function loadRates(): RateCard {
+function loadSettings(): BillSettings {
   try {
-    const raw = localStorage.getItem(RATES_KEY);
-    if (raw) return { ...DEFAULT_RATES, ...(JSON.parse(raw) as RateCard) };
+    const raw = localStorage.getItem(BOQ_KEY);
+    if (raw) {
+      const saved = JSON.parse(raw) as Partial<BillSettings>;
+      return { ...DEFAULT_SETTINGS, ...saved, rebar: { ...DEFAULT_SETTINGS.rebar, ...saved.rebar }, rates: { ...saved.rates } };
+    }
   } catch {
     /* use defaults */
   }
-  return DEFAULT_RATES;
+  return DEFAULT_SETTINGS;
 }
 
 export interface Studio {
@@ -45,9 +50,12 @@ export interface Studio {
   baseline: { cost: number; overlaps: number; elements: number } | null;
   overlaps: Overlap[];
   rules: RuleReport | null;
-  rates: RateCard;
-  setRate: (cls: string, rate: number) => void;
-  resetRates: () => void;
+  bill: Bill | null;
+  totals: BillTotals | null;
+  cost: CostBasis | undefined;
+  settings: BillSettings;
+  /** changes currency, percentages, allowances or rates, and remembers them on this device */
+  setSettings: (change: (prev: BillSettings) => BillSettings) => void;
   selected: ElementRecord | null;
   selectedInfo: EditInfo | null;
   /** an edit is running */
@@ -81,8 +89,8 @@ export function useStudio(viewerRef: RefObject<IfcViewerHandle | null>, loaded: 
   const [status, setStatus] = useState<Studio['status']>('idle');
   const [error, setError] = useState<string | null>(null);
   const [table, setTable] = useState<ModelTable | null>(null);
-  const [baseline, setBaseline] = useState<Studio['baseline']>(null);
-  const [rates, setRates] = useState<RateCard>(loadRates);
+  const [opened, setOpened] = useState<{ table: ModelTable; overlaps: number } | null>(null);
+  const [settings, setSettingsState] = useState<BillSettings>(loadSettings);
   const [pickedGuid, setPickedGuid] = useState<string | null>(null);
   const [selectedInfo, setSelectedInfo] = useState<EditInfo | null>(null);
   const [busy, setBusy] = useState(false);
@@ -118,8 +126,7 @@ export function useStudio(viewerRef: RefObject<IfcViewerHandle | null>, loaded: 
         if (token !== openToken.current) return;
         setTable(t);
         setStatus('ready');
-        const sched = buildSchedule(t, loadRates());
-        setBaseline({ cost: sched.totalCost, overlaps: findOverlaps(t.elements).length, elements: t.elements.length });
+        setOpened({ table: t, overlaps: findOverlaps(t.elements).length });
       })
       .catch((e: unknown) => {
         if (token !== openToken.current) return;
@@ -128,7 +135,19 @@ export function useStudio(viewerRef: RefObject<IfcViewerHandle | null>, loaded: 
       });
   }, [loaded?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const schedule = useMemo(() => (table ? buildSchedule(table, rates) : null), [table, rates]);
+  const schedule = useMemo(() => (table ? buildSchedule(table) : null), [table]);
+  const bill = useMemo(() => (table ? buildBill(table, settings.rebar) : null), [table, settings.rebar]);
+  const totals = useMemo(() => (bill ? billTotals(bill, settings) : null), [bill, settings]);
+  const cost = useMemo<CostBasis | undefined>(
+    () => (bill ? { byElement: costByElement(bill, settings), currency: settings.currency } : undefined),
+    [bill, settings],
+  );
+  // the model as it was opened, priced at today's rates, so a change in the total is a change in the model
+  const openedBill = useMemo(() => (opened ? buildBill(opened.table, settings.rebar) : null), [opened, settings.rebar]);
+  const baseline = useMemo<Studio['baseline']>(
+    () => (opened && openedBill ? { cost: billTotals(openedBill, settings).total, overlaps: opened.overlaps, elements: opened.table.elements.length } : null),
+    [opened, openedBill, settings],
+  );
   const overlaps = useMemo(() => (table ? findOverlaps(table.elements) : []), [table]);
   const rules = useMemo(() => (table ? runRules(table) : null), [table]);
 
@@ -149,25 +168,16 @@ export function useStudio(viewerRef: RefObject<IfcViewerHandle | null>, loaded: 
     };
   }, [selected?.id, table]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const setRate = useCallback((cls: string, rate: number) => {
-    setRates((prev) => {
-      const next = { ...prev, [cls]: { unit: prev[cls]?.unit ?? 'each', rate } };
+  const setSettings = useCallback((change: (prev: BillSettings) => BillSettings) => {
+    setSettingsState((prev) => {
+      const next = change(prev);
       try {
-        localStorage.setItem(RATES_KEY, JSON.stringify(next));
+        localStorage.setItem(BOQ_KEY, JSON.stringify(next));
       } catch {
         /* storage unavailable */
       }
       return next;
     });
-  }, []);
-
-  const resetRates = useCallback(() => {
-    try {
-      localStorage.removeItem(RATES_KEY);
-    } catch {
-      /* ignore */
-    }
-    setRates(DEFAULT_RATES);
   }, []);
 
   const showModel = useCallback(
@@ -278,7 +288,7 @@ export function useStudio(viewerRef: RefObject<IfcViewerHandle | null>, loaded: 
   }, []);
 
   return {
-    status, error, table, schedule, baseline, overlaps, rules, rates, setRate, resetRates,
+    status, error, table, schedule, baseline, overlaps, rules, bill, totals, cost, settings, setSettings,
     selected, selectedInfo, busy, edited,
     canUndo: undoRef.current.length > 0,
     canRedo: redoRef.current.length > 0,

@@ -3,7 +3,7 @@ import { Calculator, FileText, MessageCircleQuestion, MousePointer2, Share2, Shi
 import type { IfcViewerHandle, PickedElement } from '../components/IfcViewer';
 import { useStudio, type AdoptRequest, type LoadedModel } from './useStudio';
 import { EditPanel } from './EditPanel';
-import { SchedulePanel } from './SchedulePanel';
+import { BoqPanel } from './BoqPanel';
 import { RulesPanel } from './RulesPanel';
 import { AskPanel } from './AskPanel';
 import { SharePanel } from './SharePanel';
@@ -17,7 +17,7 @@ type Tab = 'edit' | 'schedule' | 'rules' | 'ask' | 'share' | 'drawings';
 
 const TABS: { id: Tab; label: string; Icon: typeof Calculator }[] = [
   { id: 'edit', label: 'Edit', Icon: MousePointer2 },
-  { id: 'schedule', label: 'Quantities and cost', Icon: Calculator },
+  { id: 'schedule', label: 'Bill of quantities', Icon: Calculator },
   { id: 'rules', label: 'Code check', Icon: ShieldCheck },
   { id: 'ask', label: 'Ask the model', Icon: MessageCircleQuestion },
   { id: 'share', label: 'Share and comment', Icon: Share2 },
@@ -44,9 +44,11 @@ export function StudioDock({ viewerRef, loaded, onAdopt, pickRef, onSummary }: P
   }, [studio.pick, pickRef]);
   useEffect(() => {
     if (!onSummary) return;
-    if (studio.table && studio.schedule) onSummary(summarizeModel(studio.table, studio.schedule, studio.rules, studio.overlaps.length));
-    else onSummary(null);
-  }, [studio.table, studio.schedule, studio.rules, studio.overlaps, onSummary]);
+    if (studio.table && studio.schedule) {
+      const priced = studio.bill ? { bill: studio.bill, settings: studio.settings } : undefined;
+      onSummary(summarizeModel(studio.table, studio.schedule, studio.rules, studio.overlaps.length, priced));
+    } else onSummary(null);
+  }, [studio.table, studio.schedule, studio.rules, studio.overlaps, studio.bill, studio.settings, onSummary]);
   const [tab, setTab] = useState<Tab | null>(null);
   const [saving, setSaving] = useState(false);
   const [review, setReview] = useState<Review | null>(null);
@@ -131,7 +133,7 @@ export function StudioDock({ viewerRef, loaded, onAdopt, pickRef, onSummary }: P
             {studio.status === 'ready' && (
               <>
                 {tab === 'edit' && <EditPanel studio={studio} onSaveVersion={saveVersion} saving={saving} />}
-                {tab === 'schedule' && <SchedulePanel studio={studio} />}
+                {tab === 'schedule' && <BoqPanel studio={studio} />}
                 {tab === 'rules' && <RulesPanel studio={studio} />}
                 {tab === 'ask' && <AskPanel studio={studio} />}
                 {tab === 'share' && <SharePanel studio={studio} viewerRef={viewerRef} review={review} setReview={setReview} />}

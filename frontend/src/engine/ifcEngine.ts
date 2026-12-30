@@ -21,10 +21,13 @@ import {
   mul,
   placementMatrix,
   sliceMesh,
+  principalSize,
+  topArea,
   unionBox,
   type M4,
   type MeshData,
 } from './geom.ts';
+import { buildDrawingModel, type DrawingModel, type SpacePoint } from './drawing/model.ts';
 import type {
   Box6,
   CutSegment,
@@ -203,7 +206,13 @@ export class IfcEngine {
 
     const materials = this.readMaterials();
     const props = this.readProperties();
-    for (const id of ids) this.buildRecord(id, containment, materials, props);
+    const parents = this.readAssemblies();
+    for (const id of ids) {
+      this.buildRecord(id, containment, materials, props);
+      const rec = this.records.get(id);
+      const parent = parents.get(id);
+      if (rec && parent) rec.partOf = parent;
+    }
     this.assignStoreysByHeight();
     return this.table();
   }
@@ -275,6 +284,22 @@ export class IfcEngine {
       for (const h of rel.RelatedObjects || []) if (!map.has(h.value)) map.set(h.value, owner);
     }
     return map;
+  }
+
+  /** Parts of an element assembly (stair flights, lift components) to their parent. */
+  private readAssemblies(): Map<number, { id: number; cls: string; name: string }> {
+    const out = new Map<number, { id: number; cls: string; name: string }>();
+    for (const rid of this.allIds(WebIFC.IFCRELAGGREGATES)) {
+      const rel = this.L(rid);
+      const owner = rel.RelatingObject?.value;
+      if (owner == null) continue;
+      const line = this.L(owner);
+      const cls = this.tn(line);
+      if (!cls || /^Ifc(Project|Site|Building|BuildingStorey|Space)$/.test(cls)) continue;
+      const parent = { id: owner as number, cls, name: String(val(line.Name) ?? '') };
+      for (const h of rel.RelatedObjects || []) out.set(h.value, parent);
+    }
+    return out;
   }
 
   private readFlatMesh(flat: any): MeshData | null {
@@ -411,6 +436,9 @@ export class IfcEngine {
       storey: prev?.storey ?? null,
       materials: prev?.materials ?? [],
       props: prev?.props ?? {},
+      partOf: prev?.partOf,
+      oriented: principalSize(mesh),
+      topArea: topArea(mesh),
       bbox: stats.bbox,
       local,
       size,
@@ -906,6 +934,50 @@ export class IfcEngine {
   }
 
   /* ───────────────────────── drawings ───────────────────────── */
+
+  /** Room and space names with a point inside each, for labelling plans. */
+  private spacePoints(): SpacePoint[] {
+    const out: SpacePoint[] = [];
+    const ids = this.allIds(WebIFC.IFCSPACE);
+    const boxes = new Map<number, Box6>();
+    if (ids.length) {
+      this.api.StreamMeshes(this.mid, ids, (flat: any) => {
+        const mesh = this.readFlatMesh(flat);
+        if (mesh) boxes.set(flat.expressID, meshStats(mesh).bbox);
+      });
+    }
+    for (const id of ids) {
+      const s = this.L(id);
+      const name = String(val(s.LongName) ?? '') || String(val(s.Name) ?? '');
+      if (!name) continue;
+      const b = boxes.get(id);
+      const m = this.elementPlacement(s);
+      // a space with no shape that sits at the origin says nothing about where the room is
+      if (!b && Math.abs(m[12]) < 1e-6 && Math.abs(m[13]) < 1e-6) continue;
+      out.push({
+        name: name.replace(/_/g, ' '),
+        x: b ? (b[0] + b[3]) / 2 : m[12],
+        y: b ? (b[1] + b[4]) / 2 : m[13],
+        z: b ? b[2] : m[14],
+      });
+    }
+    return out;
+  }
+
+  /** Door swing type per door, where the file states one. */
+  private doorOperations(): Map<number, string> {
+    const out = new Map<number, string>();
+    for (const id of this.allIds(WebIFC.IFCDOOR)) {
+      const op = val(this.L(id).OperationType);
+      if (op) out.set(id, String(op));
+    }
+    return out;
+  }
+
+  /** Everything a drawing set needs, in model metres. */
+  drawingModel(): DrawingModel {
+    return buildDrawingModel(this.table(), this.meshes, this.spacePoints(), this.doorOperations());
+  }
 
   /** Cuts every element with a plane. `onlyAbove` and `onlyBelow` limit plan cuts to a storey's own elements. */
   slice(plane: SlicePlane, filter?: (rec: ElementRecord) => boolean): SliceResult {

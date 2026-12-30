@@ -41,6 +41,12 @@ export interface ElementRecord {
   area: number;
   /** m2, every mesh face */
   surface: number;
+  /** metres along the element's own main axis, then across it: true sizes of sloped members */
+  oriented: [number, number, number];
+  /** m2 of the upward faces: the true area of a floor or a sloping roof */
+  topArea: number;
+  /** set when this element is a piece of an assembly such as a stair or a lift */
+  partOf?: { id: number; cls: string; name: string };
 }
 
 export interface ModelTable {

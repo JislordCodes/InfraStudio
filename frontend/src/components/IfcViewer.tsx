@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useImperativeHandle, forwardRef } from 'react';
+import { IFCSPACE } from 'web-ifc';
 import * as OBC from '@thatopen/components';
 import * as FRAGS from '@thatopen/fragments';
 import * as THREE from 'three';
@@ -69,6 +70,14 @@ function tuneNavigationToModel(camera: OBC.OrthoPerspectiveCamera, bbox: THREE.B
   controls.truckSpeed = Math.max(2, span / 60);
   applyClipRange(camera, Math.max(0.05, span / 50000), Math.max(10000, span * 40));
 }
+
+/** Rooms (IfcSpace) are data for the drawings and the bill. Drawn in 3D they are boxes that
+ *  hide the interior, so the viewer does not load their shapes. */
+const LOAD_OPTIONS = {
+  instanceCallback: (importer: { classes: { elements: Set<number> } }) => {
+    importer.classes.elements.delete(IFCSPACE);
+  },
+};
 
 /** ifcLoader.load()'s own promise can hang indefinitely even after the model has
  *  genuinely finished streaming in and been added to the scene (observed in
@@ -1106,7 +1115,7 @@ export const IfcViewer = forwardRef<IfcViewerHandle, IfcViewerProps>((props, ref
       if (token !== loadTokenRef.current) return;
 
       const modelId = `supabase-model-${Date.now()}`;
-      await raceLoadAgainstSceneAdd(fragments, ifcLoaderRef.current.load(data, true, modelId));
+      await raceLoadAgainstSceneAdd(fragments, ifcLoaderRef.current.load(data, true, modelId, LOAD_OPTIONS));
       console.log('IFC load settled (resolved, model reached the scene, or timed out safely)');
     } catch (error) {
       console.error('Error loading IFC from URL:', error);
@@ -1242,7 +1251,7 @@ export const IfcViewer = forwardRef<IfcViewerHandle, IfcViewerProps>((props, ref
         if (token !== loadTokenRef.current) return;
         await clearAllModels();
         if (token !== loadTokenRef.current) return;
-        await raceLoadAgainstSceneAdd(fragments, ifcLoaderRef.current.load(data, true, file.name));
+        await raceLoadAgainstSceneAdd(fragments, ifcLoaderRef.current.load(data, true, file.name, LOAD_OPTIONS));
         console.log('IFC load settled (resolved, model reached the scene, or timed out safely)');
       } catch (error) {
         console.error('Error loading IFC file:', error);
@@ -1265,7 +1274,7 @@ export const IfcViewer = forwardRef<IfcViewerHandle, IfcViewerProps>((props, ref
         if (!fragments.initialized) fragments.init(`${import.meta.env.BASE_URL}fragments-worker.mjs`);
         await clearAllModels();
         if (token !== loadTokenRef.current) return;
-        await raceLoadAgainstSceneAdd(fragments, ifcLoaderRef.current.load(bytes.slice(), true, `edit-${Date.now()}`));
+        await raceLoadAgainstSceneAdd(fragments, ifcLoaderRef.current.load(bytes.slice(), true, `edit-${Date.now()}`, LOAD_OPTIONS));
       } catch (error) {
         console.error('Error loading edited model:', error);
       } finally {

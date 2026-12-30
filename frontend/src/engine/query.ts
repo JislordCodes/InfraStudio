@@ -5,7 +5,7 @@
  * with no network call. Harder ones are translated by the language model on the server into the
  * same query format, which is validated here before it runs, so the model can never run code.
  */
-import { DEFAULT_RATES, humanClass, quantityOf, type RateCard } from './schedule.ts';
+import { humanClass } from './schedule.ts';
 import type { ElementRecord, ModelTable } from './types.ts';
 
 export type Field =
@@ -164,15 +164,19 @@ export function selectElements(table: ModelTable, filters: Filter[]): ElementRec
   );
 }
 
-function measureOf(rec: ElementRecord, measure: Query['measure'], rates: RateCard): number {
+/** What each element costs at the user's own rates. */
+export interface CostBasis {
+  byElement: Map<number, number>;
+  currency: string;
+}
+
+function measureOf(rec: ElementRecord, measure: Query['measure'], cost?: CostBasis): number {
   switch (measure) {
     case 'area': return rec.area;
     case 'volume': return rec.volume;
     case 'length': return rec.size.length;
-    case 'cost': {
-      const r = rates[rec.cls];
-      return r ? quantityOf(rec, r.unit) * r.rate : 0;
-    }
+    case 'cost':
+      return cost?.byElement.get(rec.id) ?? 0;
     default: return 0;
   }
 }
@@ -197,18 +201,23 @@ function describe(q: Query): string {
   return text;
 }
 
-export function runQuery(table: ModelTable, q: Query, rates: RateCard = DEFAULT_RATES): Answer {
+export function runQuery(table: ModelTable, q: Query, cost?: CostBasis): Answer {
   const hits = selectElements(table, q.filters);
   const what = describe(q);
   const ids = hits.map((h) => h.id);
+  const money = (n: number) => `${cost?.currency ?? ''} ${fmt(n)}`;
+
+  if (q.measure === 'cost' && !cost?.byElement.size) {
+    return { text: 'There is no cost yet. Enter your rates in the Bill of quantities panel, then ask again.', ids, rows: [] };
+  }
 
   if (q.show === 'count') {
     return { text: `${hits.length} ${what}.`, ids, rows: [] };
   }
   if (q.show === 'sum') {
     const measure = q.measure ?? 'area';
-    const total = hits.reduce((a, r) => a + measureOf(r, measure, rates), 0);
-    const value = measure === 'cost' ? `$${fmt(total)}` : `${fmt(total)} ${unitOf(measure)}`;
+    const total = hits.reduce((a, r) => a + measureOf(r, measure, cost), 0);
+    const value = measure === 'cost' ? money(total) : `${fmt(total)} ${unitOf(measure)}`;
     return { text: `Total ${measure} of ${hits.length} ${what}: ${value}.`, ids, rows: [] };
   }
   if (q.show === 'group') {
@@ -226,7 +235,7 @@ export function runQuery(table: ModelTable, q: Query, rates: RateCard = DEFAULT_
     }
     let rows = [...groups.entries()].map(([label, list]) => ({
       label,
-      value: q.measure ? (q.measure === 'cost' ? `$${fmt(list.reduce((a, r) => a + measureOf(r, 'cost', rates), 0))}` : `${fmt(list.reduce((a, r) => a + measureOf(r, q.measure, rates), 0))} ${unitOf(q.measure)}`) : String(list.length),
+      value: q.measure ? (q.measure === 'cost' ? money(list.reduce((a, r) => a + measureOf(r, 'cost', cost), 0)) : `${fmt(list.reduce((a, r) => a + measureOf(r, q.measure), 0))} ${unitOf(q.measure)}`) : String(list.length),
       ids: list.map((r) => r.id),
       n: list.length,
     }));

@@ -1,4 +1,5 @@
 import type { EditInfo, EditOp, EditResult, ModelTable, SlicePlane, SliceResult } from './types.ts';
+import type { DrawingModel } from './drawing/model.ts';
 
 interface Pending {
   resolve: (v: unknown) => void;
@@ -56,6 +57,10 @@ export class EngineClient {
 
   slice(key: string, plane: SlicePlane, storey?: string): Promise<SliceResult> {
     return this.call('slice', { key, plane, storey });
+  }
+
+  drawings(key: string): Promise<DrawingModel> {
+    return this.call('drawings', { key });
   }
 
   dispose(key: string): Promise<boolean> {

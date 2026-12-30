@@ -68,6 +68,9 @@ ctx.onmessage = async (ev: MessageEvent<Call>) => {
         result = engine(String(args.key)).slice(args.plane as SlicePlane, storey ? (r) => r.storey === storey : undefined);
         break;
       }
+      case 'drawings':
+        result = engine(String(args.key)).drawingModel();
+        break;
       case 'dispose':
         engines.get(String(args.key))?.dispose();
         engines.delete(String(args.key));
