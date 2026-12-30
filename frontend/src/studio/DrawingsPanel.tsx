@@ -15,6 +15,14 @@ interface Made {
 
 const safe = (s: string) => s.replace(/[^\w-]+/g, '_');
 
+/** A page opened before an update still asks for files that the update replaced. */
+const OUT_OF_DATE = 'InfraStudio was updated after you opened this page. Reload the page, then download again.';
+const explain = (e: unknown, fallback: string): string => {
+  const text = e instanceof Error ? e.message : '';
+  if (/dynamically imported module|importing a module script failed/i.test(text)) return OUT_OF_DATE;
+  return text || fallback;
+};
+
 export function DrawingsPanel({ studio }: { studio: Studio }) {
   const [made, setMade] = useState<Made[]>([]);
   const [progress, setProgress] = useState<string | null>(null);
@@ -56,7 +64,7 @@ export function DrawingsPanel({ studio }: { studio: Studio }) {
       forModel.current = table;
       setMade(out);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not make the drawings.');
+      setError(explain(e, 'Could not make the drawings.'));
     } finally {
       setProgress(null);
     }
@@ -68,7 +76,7 @@ export function DrawingsPanel({ studio }: { studio: Studio }) {
       const blob = await sheetsToPdf(made.map((m) => m.sheet));
       downloadBlob(blob, `${name}-drawings.pdf`, 'application/pdf');
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not build the PDF.');
+      setError(explain(e, 'Could not build the PDF.'));
     } finally {
       setProgress(null);
     }
@@ -116,7 +124,17 @@ export function DrawingsPanel({ studio }: { studio: Studio }) {
         {studio.edited && made.length === 0 && <p className="text-[11px] text-white/40 mt-2">These will include your edits.</p>}
       </Section>
       {progress && <Spinner label={progress} />}
-      {error && <div className="mx-4 my-2 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-200 text-xs p-2.5">{error}</div>}
+      {error && (
+        <div className="mx-4 my-2 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-200 text-xs p-2.5">
+          {error}
+          {error === OUT_OF_DATE && (
+            <>
+              {studio.edited && ' Save your hand edits first, or they will be lost.'}
+              <button className={`${btnGhost} mt-2 block`} onClick={() => window.location.reload()}>Reload page</button>
+            </>
+          )}
+        </div>
+      )}
 
       {made.length > 0 && (
         <Section title={`${made.length} sheets`}>
